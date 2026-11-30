@@ -1,0 +1,21 @@
+/target
+/Dados*
+df_*
+*.csv
+*.json
+*.ndjson
+*.txt
+*.xlsx
+*.parquet
+*.py
+*.sh
+nfe*
+efd*
+
+# --- dados sigilosos (fix.py) ---
+# Dados de contribuintes e documentos fiscais (inclusive XML) nunca devem ser versionados.
+Dados - */
+*.pdf
+*.xml
+dataframe_situacao*.txt
+teste_delimiter_tab*
