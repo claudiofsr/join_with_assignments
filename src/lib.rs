@@ -130,6 +130,19 @@ pub const EXPLODE_OPTIONS: ExplodeOptions = ExplodeOptions {
     keep_nulls: true,
 };
 
+/// Argumentos únicos de união (`concat`) das linhas acrescentadas à consolidação.
+pub fn argumentos_de_uniao() -> UnionArgs {
+    UnionArgs {
+        parallel: true,
+        rechunk: true,
+        to_supertypes: true,
+        diagonal: false,
+        from_partitioned_ds: false,
+        maintain_order: true,
+        strict: true,
+    }
+}
+
 /**
 Returns a Field closure that indicates the output Series will have
 the same type as the input field.

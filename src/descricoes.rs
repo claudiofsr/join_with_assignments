@@ -291,56 +291,62 @@ pub fn descricao_do_mes(col: Column) -> PolarsResult<Column> {
 /// Mnemônicos são usados para variantes com mais de 20 caracteres.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NaturezaBC {
-    AqBensRevenda = 1,           // Aquisição de Bens para Revenda
-    AqBensInsumo = 2,            // Aquisição de Bens Utilizados como Insumo
-    AqServInsumo = 3,            // Aquisição de Serviços Utilizados como Insumo
-    EnergEletrica = 4,           // Energia Elétrica
-    AlugPredios = 5,             // Aluguéis de Prédios
-    AlugMaquinas = 6,            // Aluguéis de Máquinas e Equipamentos
-    ArmazFrete = 7,              // Armazenagem de Mercadoria e Frete
-    ArrendMercantil = 8,         // Contraprestações de Arrendamento Mercantil
-    MaquinasDeprec = 9,          // Máquinas, Equipamentos (Depreciação)
-    MaquinasAq = 10,             // Máquinas, Equipamentos (Aquisição)
-    EdificBenfeit = 11,          // Edificações e Benfeitorias
-    DevolVendas = 12,            // Devolução de Vendas
-    OutrasOper = 13,             // Outras Operações
-    TranspSubcontr = 14,         // Transporte de Cargas - Subcontratação
-    ImobCustoIncorr = 15,        // Imobiliária - Custo Incorrido
-    ImobCustoOrcado = 16,        // Imobiliária - Custo Orçado
-    ServLimpeza = 17,            // Serviços de Limpeza, Conservação e Manutenção
-    EstoqueAberturaBens = 18,    // Estoque de Abertura de Bens
-    AjusteAcrescPis = 31,        // Ajuste de Acréscimo (PIS/PASEP)
-    AjusteAcrescCofins = 35,     // Ajuste de Acréscimo (COFINS)
-    AjusteReducPis = 41,         // Ajuste de Redução (PIS/PASEP)
-    AjusteReducCofins = 45,      // Ajuste de Redução (COFINS)
-    DescProprioPis = 51,         // Desconto da Contribuição Apurada no Próprio Período (PIS)
-    DescProprioCofins = 55,      // Desconto da Contribuição Apurada no Próprio Período (COFINS)
-    DescPostPis = 61,            // Desconto Efetuado em Período Posterior (PIS)
-    DescPostCofins = 65,         // Desconto Efetuado em Período Posterior (COFINS)
-    RecBrutaValores = 80,        // Receita Bruta (valores)
-    RecBrutaPerc = 81,           // Receita Bruta (percentuais)
-    BcDebOmitidos = 90,          // Base de Cálculo de Débitos Omitidos
-    DebRevNcmPis = 91,           // Débitos: Revenda de Mercadorias de NCM (PIS)
-    DebRevNcmCofins = 95,        // Débitos: Revenda de Mercadorias de NCM (COFINS)
-    BcAliqBasica = 101,          // Base de Cálculo dos Créditos - Alíquota Básica
-    BcAliqDif = 102,             // Base de Cálculo dos Créditos - Alíquotas Diferenciadas
-    BcAliqUnidade = 103,         // Base de Cálculo dos Créditos - Alíquota por Unidade
-    BcEstoqueAbertura = 104,     // Base de Cálculo dos Créditos - Estoque de Abertura
+    AqBensRevenda = 1,                        // Aquisição de Bens para Revenda
+    AqBensInsumo = 2,                         // Aquisição de Bens Utilizados como Insumo
+    AqServInsumo = 3,                         // Aquisição de Serviços Utilizados como Insumo
+    EnergEletrica = 4,                        // Energia Elétrica
+    AlugPredios = 5,                          // Aluguéis de Prédios
+    AlugMaquinas = 6,                         // Aluguéis de Máquinas e Equipamentos
+    ArmazFrete = 7,                           // Armazenagem de Mercadoria e Frete
+    ArrendMercantil = 8,                      // Contraprestações de Arrendamento Mercantil
+    MaquinasDeprec = 9,                       // Máquinas, Equipamentos (Depreciação)
+    MaquinasAq = 10,                          // Máquinas, Equipamentos (Aquisição)
+    EdificBenfeit = 11,                       // Edificações e Benfeitorias
+    DevolVendas = 12,                         // Devolução de Vendas
+    OutrasOper = 13,                          // Outras Operações
+    TranspSubcontr = 14,                      // Transporte de Cargas - Subcontratação
+    ImobCustoIncorr = 15,                     // Imobiliária - Custo Incorrido
+    ImobCustoOrcado = 16,                     // Imobiliária - Custo Orçado
+    ServLimpeza = 17,                         // Serviços de Limpeza, Conservação e Manutenção
+    EstoqueAberturaBens = 18,                 // Estoque de Abertura de Bens
+    AjusteAcrescPis = 31,                     // Ajuste de Acréscimo (PIS/PASEP)
+    AjusteAcrescCofins = 35,                  // Ajuste de Acréscimo (COFINS)
+    AjusteReducPis = 41,                      // Ajuste de Redução (PIS/PASEP)
+    AjusteReducCofins = 45,                   // Ajuste de Redução (COFINS)
+    DescProprioPis = 51, // Desconto da Contribuição Apurada no Próprio Período (PIS)
+    DescProprioCofins = 55, // Desconto da Contribuição Apurada no Próprio Período (COFINS)
+    DescPostPis = 61,    // Desconto Efetuado em Período Posterior (PIS)
+    DescPostCofins = 65, // Desconto Efetuado em Período Posterior (COFINS)
+    RecBrutaValores = 80, // Receita Bruta (valores)
+    RecBrutaPerc = 81,   // Receita Bruta (percentuais)
+    BcDebOmitidos = 90,  // Base de Cálculo de Débitos Omitidos
+    DebRevNcmPis = 91,   // Débitos: Revenda de Mercadorias de NCM (PIS)
+    DebRevNcmCofins = 95, // Débitos: Revenda de Mercadorias de NCM (COFINS)
+    BcAliqBasica = 101,  // Base de Cálculo dos Créditos - Alíquota Básica
+    BcAliqDif = 102,     // Base de Cálculo dos Créditos - Alíquotas Diferenciadas
+    BcAliqUnidade = 103, // Base de Cálculo dos Créditos - Alíquota por Unidade
+    BcEstoqueAbertura = 104, // Base de Cálculo dos Créditos - Estoque de Abertura
     BcAquisicaoEmbalagens = 105, // Base de Cálculo dos Créditos - Aquisição Embalagens
-    BcPresumAgroind = 106,       // Base de Cálculo dos Créditos - Presumido Agroindústria
-    BcOutrosPresum = 107,        // Base de Cálculo dos Créditos - Outros Créditos Presumidos
-    BcImportacao = 108,          // Base de Cálculo dos Créditos - Importação
-    BcAtivImob = 109,            // Base de Cálculo dos Créditos - Atividade Imobiliária
-    BcOutros = 199,              // Base de Cálculo dos Créditos - Outros
-    CredApuradoPis = 201,        // Crédito Apurado no Período (PIS/PASEP)
-    CredApuradoCofins = 205,     // Crédito Apurado no Período (COFINS)
-    CredDispAjustePis = 211,     // Crédito Disponível após Ajustes (PIS/PASEP)
-    CredDispAjusteCofins = 215,  // Crédito Disponível após Ajustes (COFINS)
-    CredDispDescPis = 221,       // Crédito Disponível após Descontos (PIS/PASEP)
-    CredDispDescCofins = 225,    // Crédito Disponível após Descontos (COFINS)
-    BcValorTotal = 300,          // Base de Cálculo dos Créditos - Valor Total
-    SaldoCredPis = 301,          // Saldo de Crédito Passível de Desconto ou Ressarcimento (PIS)
-    SaldoCredCofins = 305,       // Saldo de Crédito Passível de Desconto ou Ressarcimento (COFINS)
+    BcPresumAgroind = 106, // Base de Cálculo dos Créditos - Presumido Agroindústria
+    BcOutrosPresum = 107, // Base de Cálculo dos Créditos - Outros Créditos Presumidos
+    BcImportacao = 108,  // Base de Cálculo dos Créditos - Importação
+    BcAtivImob = 109,    // Base de Cálculo dos Créditos - Atividade Imobiliária
+    BcOutros = 199,      // Base de Cálculo dos Créditos - Outros
+    CredApuradoPis = 201, // Crédito Apurado no Período (PIS/PASEP)
+    CredApuradoCofins = 205, // Crédito Apurado no Período (COFINS)
+    CredDispAjustePis = 211, // Crédito Disponível após Ajustes (PIS/PASEP)
+    CredDispAjusteCofins = 215, // Crédito Disponível após Ajustes (COFINS)
+    CredDispDescPis = 221, // Crédito Disponível após Descontos (PIS/PASEP)
+    CredDispDescCofins = 225, // Crédito Disponível após Descontos (COFINS)
+    BcValorTotal = 300,  // Base de Cálculo dos Créditos - Valor Total
+    SaldoCredPis = 301,  // Saldo de Crédito Passível de Desconto (PIS)
+    SaldoCredCofins = 305, // Saldo de Crédito Passível de Desconto (COFINS)
+    ContribRecolherPis = 302, // Contribuição a Recolher (PIS/PASEP): saldo negativo
+    SaldoRessarcivelPis = 303, // Saldo de Crédito Passível de Ressarcimento (PIS/PASEP)
+    ContribRecolherCofins = 306, // Contribuição a Recolher (COFINS): saldo negativo
+    SaldoRessarcivelCofins = 307, // Saldo de Crédito Passível de Ressarcimento (COFINS)
+    SaldoDescontoOuRessarcimentoPis = 304, // Saldo de Crédito Passível de Desconto ou Ressarcimento (PIS/PASEP)
+    SaldoDescontoOuRessarcimentoCofins = 308, // Saldo de Crédito Passível de Desconto ou Ressarcimento (COFINS)
 }
 
 impl NaturezaBC {
@@ -400,6 +406,12 @@ impl NaturezaBC {
             300 => Some(Self::BcValorTotal),
             301 => Some(Self::SaldoCredPis),
             305 => Some(Self::SaldoCredCofins),
+            302 => Some(Self::ContribRecolherPis),
+            303 => Some(Self::SaldoRessarcivelPis),
+            306 => Some(Self::ContribRecolherCofins),
+            307 => Some(Self::SaldoRessarcivelCofins),
+            304 => Some(Self::SaldoDescontoOuRessarcimentoPis),
+            308 => Some(Self::SaldoDescontoOuRessarcimentoCofins),
             _ => None,
         }
     }
@@ -456,8 +468,14 @@ impl NaturezaBC {
             Self::CredDispDescPis    => "Crédito Disponível após Descontos (PIS/PASEP)",
             Self::CredDispDescCofins => "Crédito Disponível após Descontos (COFINS)",
             Self::BcValorTotal       => "Base de Cálculo dos Créditos - Valor Total (Soma)",
-            Self::SaldoCredPis       => "Saldo de Crédito Passível de Desconto ou Ressarcimento (PIS/PASEP)",
-            Self::SaldoCredCofins    => "Saldo de Crédito Passível de Desconto ou Ressarcimento (COFINS)",
+            Self::SaldoCredPis       => "Saldo de Crédito Passível de Desconto (PIS/PASEP)",
+            Self::SaldoCredCofins    => "Saldo de Crédito Passível de Desconto (COFINS)",
+            Self::ContribRecolherPis => "Contribuição a Recolher (PIS/PASEP)",
+            Self::SaldoRessarcivelPis => "Saldo de Crédito Passível de Ressarcimento (PIS/PASEP)",
+            Self::ContribRecolherCofins => "Contribuição a Recolher (COFINS)",
+            Self::SaldoRessarcivelCofins => "Saldo de Crédito Passível de Ressarcimento (COFINS)",
+            Self::SaldoDescontoOuRessarcimentoPis => "Saldo de Crédito Passível de Desconto ou Ressarcimento (PIS/PASEP)",
+            Self::SaldoDescontoOuRessarcimentoCofins => "Saldo de Crédito Passível de Desconto ou Ressarcimento (COFINS)",
         }
     }
 }
@@ -657,4 +675,37 @@ pub fn descricao_do_cst(col: Column) -> PolarsResult<Column> {
             .map_err(|e| JoinError::from(e).into())
         })
         .map(|ca| ca.into_column())
+}
+
+/// Run tests with:
+/// cargo test -- --show-output tests_natureza_bc
+#[cfg(test)]
+mod tests_natureza_bc {
+    use super::*;
+
+    #[test]
+    /// Desconto, ressarcimento e contribuição a recolher têm rótulos distintos (PIS/PASEP e COFINS).
+    fn rotulos_do_saldo_de_credito_com_desconto_ou_ressarcimento() -> PolarsResult<()> {
+        let esperado = [
+            "Saldo de Crédito Passível de Desconto (PIS/PASEP)",
+            "Contribuição a Recolher (PIS/PASEP)",
+            "Saldo de Crédito Passível de Ressarcimento (PIS/PASEP)",
+            "Saldo de Crédito Passível de Desconto ou Ressarcimento (PIS/PASEP)",
+            "Saldo de Crédito Passível de Desconto (COFINS)",
+            "Contribuição a Recolher (COFINS)",
+            "Saldo de Crédito Passível de Ressarcimento (COFINS)",
+            "Saldo de Crédito Passível de Desconto ou Ressarcimento (COFINS)",
+            "999: Valor Inválido!",
+        ];
+        let codigos = Column::new(
+            "natureza".into(),
+            [301i64, 302, 303, 304, 305, 306, 307, 308, 999],
+        );
+        let coluna = descricao_da_natureza_da_bc_dos_creditos(codigos)?;
+        let obtido: Vec<Option<&str>> = coluna.str()?.iter().collect();
+
+        assert_eq!(obtido, esperado.map(Some));
+
+        Ok(())
+    }
 }

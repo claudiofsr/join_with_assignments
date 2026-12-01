@@ -16,14 +16,23 @@ use crate::{
     JoinError, JoinResult, MyColumn, PolarsExcelWriter, Side,
     all_data::AllData,
     coluna,
-    format::{COLOR_SALDO_GREEN, COLOR_SALDO_RED, FormatKey, FormatRegistry, RowStyle},
+    format::{
+        COLOR_SALDO_GREEN, COLOR_SALDO_RED, FONT_SIZE, FormatKey, FormatRegistry, HEADER_FONT_SIZE,
+        RowStyle,
+    },
     format_dataframe,
 };
 
 const MAX_NUMBER_OF_ROWS: usize = 1_000_000;
-const WIDTH_MIN: usize = 10;
-const WIDTH_MAX: usize = 140;
-const ADJUSTMENT: f64 = 1.80;
+/// Largura mínima e máxima de coluna, em unidades do Excel (largura do dígito "0" da fonte padrão).
+const WIDTH_MIN: f64 = 10.0;
+const WIDTH_MAX: f64 = 150.0;
+/// Tamanho da fonte padrão do Excel (Calibri 11): referência da unidade de largura.
+const FONTE_PADRAO: f64 = 11.0;
+/// Largura, em pixels, do dígito "0" da fonte padrão do Excel (Calibri 11, 96 dpi): base da unidade de largura.
+const PIXELS_DO_DIGITO_PADRAO: f64 = 6.8;
+/// Folga somada à largura calculada (bordas da célula e botão de filtro do cabeçalho).
+const MARGEM: f64 = 3.0;
 
 static REGEX_CNPJ_CPF: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?ix)^(:?CNPJ|CPF)").unwrap());
@@ -273,7 +282,12 @@ pub fn populate_worksheet_data(
             let style = match opt_val {
                 Some(s) if s.contains("(Soma)") => RowStyle::Soma,
                 Some(s) if s.contains("Crédito Disponível após Descontos") => RowStyle::Desconto,
-                Some(s) if s.contains("Saldo de Crédito Passível") => RowStyle::Saldo,
+                Some(s)
+                    if s.contains("Saldo de Crédito Passível")
+                        || s.contains("Contribuição a Recolher") =>
+                {
+                    RowStyle::Saldo
+                }
                 _ => RowStyle::Normal,
             };
             row_styles[i] = style;
@@ -290,7 +304,7 @@ pub fn populate_worksheet_data(
     writer.set_freeze_panes(1, 0);
 
     // O auto-fit em paralelo é seguro para todos os modos antes de persistir os dados no disco
-    auto_fit(&df_to_excel, worksheet)?;
+    auto_fit(&df_to_excel, worksheet, context)?;
 
     // MODIFICAÇÃO: Se for a aba de Itens, desativa a tabela única e adiciona os blocos segmentados
     if context == SheetContext::Itens {
@@ -435,49 +449,125 @@ fn get_format_key(name: &str, context: SheetContext) -> FormatKey {
     FormatKey::Default
 }
 
-/// Executa o cálculo de largura aproximada de coluna em paralelo sem concorrência de travas.
-fn auto_fit(df: &DataFrame, worksheet: &mut Worksheet) -> JoinResult<()> {
-    let widths: Vec<usize> = df
-        .columns()
-        .par_iter()
-        .map(|column| {
-            let series = column.as_materialized_series();
-            let col_name = series.name().as_str();
+/// Largura de exibição de um caractere, em múltiplos da largura do dígito "0" (aproximação da fonte Calibri).
+fn largura_do_caractere(c: char) -> f64 {
+    match c {
+        ' ' => 0.45,
+        '.' | ',' | ':' | ';' | '!' | '|' | '\'' | 'i' | 'j' | 'l' | 'I' => 0.5,
+        '(' | ')' | '[' | ']' | '-' | '/' | 'f' | 'r' | 't' => 0.6,
+        'w' => 1.1,
+        'm' => 1.5,
+        'M' | 'W' => 1.45,
+        // Ideogramas e caracteres de largura total ocupam duas células.
+        c if (c as u32) >= 0x2E80 => 2.0,
+        c if c.is_uppercase() => 1.15,
+        _ => 1.0,
+    }
+}
 
-            // Allow long header titles to wrap comfortably.
-            let header_len = col_name.chars().count().div_ceil(4);
-            let mut max_w = WIDTH_MIN.max(header_len);
+/// Largura de exibição do texto: a da sua linha mais larga (as demais quebram com a célula).
+fn largura_do_texto(texto: &str) -> f64 {
+    texto
+        .lines()
+        .map(|linha| linha.chars().map(largura_do_caractere).sum::<f64>())
+        .fold(0.0, f64::max)
+}
 
-            for val in series.iter() {
-                let text = val.to_string();
-                let mut w = text.chars().count();
+/// Quantidade de dígitos da parte inteira de um número.
+fn digitos_da_parte_inteira(valor: f64) -> usize {
+    let inteiro = valor.abs().trunc();
+    if inteiro < 1.0 {
+        1
+    } else {
+        inteiro.log10().floor() as usize + 1
+    }
+}
 
-                // Apply proportional adjustment for long descriptions.
-                if [
-                    "Natureza da Base de Cálculo dos Créditos",
-                    "Tipo de Crédito",
-                    "Código de Situação Tributária (CST)",
-                ]
-                .contains(&col_name)
-                {
-                    w = (w * 80) / 100;
-                }
+/// Largura de exibição de um número ponto flutuante conforme o formato de célula da coluna:
+/// `#,##0.00` (valores), `0.0000` (alíquotas) ou, sem formato, a representação padrão.
+fn largura_do_numero(valor: f64, chave: FormatKey) -> f64 {
+    let sinal = if valor < 0.0 { 0.6 } else { 0.0 };
+    let digitos = digitos_da_parte_inteira(valor);
 
-                if w > max_w {
-                    max_w = w;
-                }
-                if max_w > WIDTH_MAX {
-                    max_w = WIDTH_MAX;
-                    break;
-                }
-            }
-            max_w
-        })
+    match chave {
+        // Dígitos, separadores de milhar, vírgula decimal e duas casas decimais.
+        FormatKey::Value => sinal + digitos as f64 + ((digitos - 1) / 3) as f64 * 0.5 + 0.5 + 2.0,
+        // Dígitos, vírgula decimal e quatro casas decimais.
+        FormatKey::Aliquota => sinal + digitos as f64 + 0.5 + 4.0,
+        _ => largura_do_texto(&valor.to_string()),
+    }
+}
+
+/// Largura de exibição de uma célula (valores nulos não ocupam espaço).
+fn largura_da_celula(valor: &AnyValue, chave: FormatKey) -> f64 {
+    match valor {
+        AnyValue::Null => 0.0,
+        AnyValue::String(s) => largura_do_texto(s),
+        AnyValue::StringOwned(s) => largura_do_texto(s),
+        AnyValue::Float64(v) => largura_do_numero(*v, chave),
+        AnyValue::Float32(v) => largura_do_numero(f64::from(*v), chave),
+        // dd/mm/aaaa
+        AnyValue::Date(_) => 10.0,
+        outro => largura_do_texto(&outro.to_string()),
+    }
+}
+
+/// Escala de largura de uma fonte em relação à fonte padrão do Excel.
+///
+/// O Excel desenha cada dígito com um número inteiro de pixels. Na fonte 14, o dígito ocupa 9 pixels
+/// (e não 8,9), e a diferença se acumula nas chaves de 44 dígitos.
+fn escala_da_fonte(tamanho: f64) -> f64 {
+    (PIXELS_DO_DIGITO_PADRAO * tamanho / FONTE_PADRAO).round() / PIXELS_DO_DIGITO_PADRAO
+}
+
+/// Largura da coluna (unidades do Excel) para os dados e o cabeçalho.
+///
+/// * Dados: a maior largura de exibição, na fonte dos dados (`FONT_SIZE`).
+/// * Cabeçalho: quebra em até 4 linhas, mas nunca abaixo da sua palavra mais larga (`HEADER_FONT_SIZE`).
+/// * Soma a `MARGEM` (bordas e botão de filtro), arredonda para cima (o Excel usa pixels inteiros)
+///   e limita entre `WIDTH_MIN` e `WIDTH_MAX`.
+fn largura_da_coluna(series: &Series, chave: FormatKey) -> f64 {
+    let escala_dos_dados = escala_da_fonte(FONT_SIZE);
+    let escala_do_cabecalho = escala_da_fonte(HEADER_FONT_SIZE);
+    let limite_dos_dados = WIDTH_MAX / escala_dos_dados;
+
+    let nome = series.name().as_str();
+    let palavra_mais_larga = nome
+        .split_whitespace()
+        .map(largura_do_texto)
+        .fold(0.0, f64::max);
+    let cabecalho = palavra_mais_larga.max(largura_do_texto(nome) / 4.0) * escala_do_cabecalho;
+
+    let mut dados = 0.0_f64;
+    for valor in series.iter() {
+        dados = dados.max(largura_da_celula(&valor, chave));
+        if dados >= limite_dos_dados {
+            break; // Já atingiu o limite: não é preciso medir o restante.
+        }
+    }
+
+    ((dados * escala_dos_dados).max(cabecalho) + MARGEM)
+        .ceil()
+        .clamp(WIDTH_MIN, WIDTH_MAX)
+}
+
+/// Ajusta a largura de cada coluna ao seu conteúdo (cálculo em paralelo, uma coluna por tarefa).
+fn auto_fit(df: &DataFrame, worksheet: &mut Worksheet, context: SheetContext) -> JoinResult<()> {
+    let chaves: Vec<FormatKey> = df
+        .get_column_names()
+        .iter()
+        .map(|nome| get_format_key(nome.as_str(), context))
         .collect();
 
-    for (i, width) in widths.into_iter().enumerate() {
-        let final_width = (width as f64) * ADJUSTMENT;
-        worksheet.set_column_width(i as u16, final_width)?;
+    let larguras: Vec<f64> = df
+        .columns()
+        .par_iter()
+        .zip(chaves.par_iter())
+        .map(|(coluna, &chave)| largura_da_coluna(coluna.as_materialized_series(), chave))
+        .collect();
+
+    for (i, largura) in larguras.into_iter().enumerate() {
+        worksheet.set_column_width(i as u16, largura)?;
     }
     Ok(())
 }
@@ -505,4 +595,108 @@ fn format_to_excel(df: &DataFrame) -> PolarsResult<DataFrame> {
         .collect();
 
     df.clone().lazy().with_columns(exprs).collect()
+}
+
+/// Run tests with:
+/// cargo test -- --show-output tests_auto_fit
+#[cfg(test)]
+mod tests_auto_fit {
+    use super::*;
+
+    fn aproximadamente(obtido: f64, esperado: f64) -> bool {
+        (obtido - esperado).abs() < 1e-9
+    }
+
+    #[test]
+    fn caracteres_estreitos_e_largos_ocupam_larguras_diferentes() {
+        assert!(largura_do_texto("illi") < largura_do_texto("aaaa"));
+        assert!(largura_do_texto("aaaa") < largura_do_texto("MMMM"));
+    }
+
+    #[test]
+    fn texto_multilinha_usa_a_linha_mais_larga() {
+        assert!(aproximadamente(largura_do_texto("ab\nabcdeg"), 6.0));
+        assert!(aproximadamente(largura_do_texto(""), 0.0));
+    }
+
+    #[test]
+    fn numeros_seguem_o_formato_da_celula() {
+        // 7 dígitos + 2 separadores de milhar (0,5) + vírgula (0,5) + 2 decimais.
+        assert!(aproximadamente(
+            largura_do_numero(1_234_567.89, FormatKey::Value),
+            10.5
+        ));
+        // Sinal (0,6) + 1 dígito + vírgula (0,5) + 2 decimais.
+        assert!(aproximadamente(
+            largura_do_numero(-0.5, FormatKey::Value),
+            4.1
+        ));
+        // 1 dígito + vírgula (0,5) + 4 decimais.
+        assert!(aproximadamente(
+            largura_do_numero(1.65, FormatKey::Aliquota),
+            5.5
+        ));
+    }
+
+    #[test]
+    fn coluna_de_texto_longo_e_mais_larga_que_a_de_texto_curto() {
+        let rotulo = "Saldo de Crédito Passível de Desconto ou Ressarcimento (PIS/PASEP)";
+        let curta = Series::new("Natureza".into(), ["Soma", "Saldo"]);
+        let longa = Series::new("Natureza".into(), ["Soma", rotulo]);
+
+        let largura_curta = largura_da_coluna(&curta, FormatKey::Default);
+        let largura_longa = largura_da_coluna(&longa, FormatKey::Default);
+
+        assert!(largura_longa > largura_curta);
+        // O rótulo cabe por inteiro: largura de exibição (fonte dos dados) e margem.
+        assert!(largura_longa >= largura_do_texto(rotulo) * FONT_SIZE / FONTE_PADRAO);
+    }
+
+    #[test]
+    fn coluna_de_valores_cresce_com_a_ordem_de_grandeza() {
+        let pequenos = Series::new("Valor".into(), [1.0, 2.0]);
+        let grandes = Series::new("Valor".into(), [1.0, 123_456_789.0]);
+
+        assert!(
+            largura_da_coluna(&grandes, FormatKey::Value)
+                > largura_da_coluna(&pequenos, FormatKey::Value)
+        );
+    }
+
+    #[test]
+    fn largura_respeita_os_limites_minimo_e_maximo() {
+        let vazia = Series::new("Código".into(), [None::<&str>, None]);
+        let enorme = Series::new("Texto".into(), vec!["x".repeat(1000)]);
+
+        let largura_vazia = largura_da_coluna(&vazia, FormatKey::Default);
+        assert!((WIDTH_MIN..WIDTH_MIN + 2.0).contains(&largura_vazia));
+        assert!(aproximadamente(
+            largura_da_coluna(&enorme, FormatKey::Default),
+            WIDTH_MAX
+        ));
+    }
+
+    #[test]
+    /// Chave de acesso de 44 dígitos (fictícia): 44 x 9/7 + margem = 59,57, arredondado para 60.
+    ///
+    /// cargo test -- --show-output chave_de_44_digitos
+    fn chave_de_44_digitos_ocupa_o_pixel_inteiro_de_cada_digito() {
+        let chave = "12345678901234567890123456789012345678901234";
+        let serie = Series::new("Chave".into(), [chave]);
+        let largura = largura_da_coluna(&serie, FormatKey::Default);
+
+        println!("chave: {chave}");
+        println!("serie: {serie}");
+        println!("largura: {largura}");
+
+        assert!(aproximadamente(largura, 62.0));
+    }
+
+    #[test]
+    fn cabecalho_nunca_fica_abaixo_da_palavra_mais_larga() {
+        let palavra = "Palavra_Muito_Longa_Do_Cabecalho";
+        let serie = Series::new(palavra.into(), [None::<&str>]);
+
+        assert!(largura_da_coluna(&serie, FormatKey::Default) > palavra.len() as f64);
+    }
 }

@@ -3,25 +3,17 @@ use std::ops::Neg;
 
 use crate::{
     ExprExtension, JoinResult, LazyFrameExtension, RateioDosCreditos, Side::Left,
-    ToLiteralListExpr, cfop_de_exportacao_expansivo, cfop_de_exportacao_restritivo, coluna,
-    cst_50_a_66, cst_de_receita_bruta, csts, csts_nao_tributados, entrada_de_credito,
-    get_cnpj_base_expr, operacoes_de_ajustes_ou_descontos, operacoes_de_saida,
-    receita_bruta_cumulativa, receita_bruta_nao_cumulativa, receita_nao_nula,
+    ToLiteralListExpr, argumentos_de_uniao, cfop_de_exportacao_expansivo,
+    cfop_de_exportacao_restritivo, coluna, cst_50_a_66, cst_de_receita_bruta, csts,
+    csts_nao_tributados, entrada_de_credito, get_cnpj_base_expr, operacoes_de_ajustes_ou_descontos,
+    operacoes_de_saida, receita_bruta_cumulativa, receita_bruta_nao_cumulativa, receita_nao_nula,
     saida_de_receita_bruta,
 };
 
 const SMALL_VALUE: f64 = 0.0001; // 4 casas decimais
 
 pub fn obter_consolidacao_nat(dataframe: &DataFrame, auditar: bool) -> JoinResult<DataFrame> {
-    let union_args = UnionArgs {
-        parallel: true,
-        rechunk: true,
-        to_supertypes: true,
-        diagonal: false,
-        from_partitioned_ds: false,
-        maintain_order: true,
-        strict: true,
-    };
+    let union_args = argumentos_de_uniao();
 
     let lazyframe: LazyFrame = dataframe.clone().lazy();
 
@@ -673,6 +665,19 @@ fn adicionar_valores_trimestrais(
     Ok(lazy_total)
 }
 
+/// Base de Cálculo dos Créditos líquida da parcela vinculada à receita cumulativa.
+///
+/// Custos, despesas e encargos vinculados à receita sujeita ao regime cumulativo não geram crédito:
+/// o crédito é apurado somente sobre os vinculados à receita não cumulativa (art. 3º, §§ 7º e 8º, das
+/// Leis nº 10.637/2002 e nº 10.833/2003). Nas linhas de soma, `Valor da Base de Cálculo` é, portanto,
+/// a `Receita Bruta Não Cumulativa` (Tributada + Não Tributada + Exportação); a parcela excluída fica em
+/// `Receita Bruta Cumulativa` e a base declarada em `Receita Bruta Total` (Total = líquida + excluída).
+/// As linhas de origem (itens e naturezas 01 a 18) mantêm o valor declarado na EFD.
+fn base_liquida_do_credito() -> Expr {
+    let [valor_bc, _, _, _, nao_cumulativa, ..] = COLUNAS_DE_VALOR;
+    col(nao_cumulativa).alias(valor_bc)
+}
+
 fn adicionar_linhas_de_soma_da_bc_dos_creditos(
     lazyframe: LazyFrame,
     union_args: UnionArgs,
@@ -697,7 +702,8 @@ fn adicionar_linhas_de_soma_da_bc_dos_creditos(
             col("Alíquota de COFINS (em percentual)"),
             col("Natureza da Base de Cálculo dos Créditos"),
         ])
-        .agg(somar_valores());
+        .agg(somar_valores())
+        .with_columns([base_liquida_do_credito()]);
 
     // https://docs.rs/polars/latest/polars/prelude/fn.concat.html
     let lazy_total: LazyFrame = concat(&[lazyframe, linha_de_soma_da_bc_dos_creditos], union_args)?
@@ -916,6 +922,50 @@ fn adicionar_linhas_credito_apos_descontos(
     Ok(total)
 }
 
+/// Natureza da linha de saldo (PIS/PASEP: 301 a 304; COFINS: 305 a 308), conforme as colunas de rateio do crédito.
+///
+/// Análise conjunta do saldo líquido (soma algébrica da parcela não cumulativa) e das colunas
+/// `Tributada`, `Não Tributada` e `de Exportação`, vinculadas à receita bruta não cumulativa:
+///
+/// * saldo negativo: débito, ou seja, contribuição a recolher (+1);
+/// * saldo positivo com crédito vinculado à receita Tributada e à Não Tributada ou de Exportação:
+///   passível de desconto ou ressarcimento (+3);
+/// * saldo positivo somente com crédito vinculado à receita Não Tributada ou de Exportação:
+///   passível de ressarcimento (+2), no limite dessas parcelas (art. 49 da IN RFB nº 2.055/2021);
+/// * demais casos (crédito vinculado somente à receita Tributada, ou saldo nulo): passível de desconto.
+fn classificar_saldo(
+    nat_col: &str,
+    trib: &str,
+    ntrib: &str,
+    export: &str,
+    nao_cumulativa: &str,
+) -> Expr {
+    // Saldo líquido (soma algébrica) da parcela não cumulativa e suas parcelas vinculadas à receita
+    // Tributada (só desconto) e Não Tributada ou de Exportação (admitem ressarcimento).
+    let saldo: Expr = col(nao_cumulativa);
+    let tributada: Expr = col(trib).fill_null(lit(0.0));
+    let elegivel: Expr = col(ntrib).fill_null(lit(0.0)) + col(export).fill_null(lit(0.0));
+
+    let positivo: Expr = saldo.clone().gt(lit(SMALL_VALUE));
+    let com_tributada: Expr = tributada.gt(lit(SMALL_VALUE));
+    let com_nao_tributada_ou_exportacao: Expr = elegivel.gt(lit(SMALL_VALUE));
+
+    when(saldo.lt(lit(-SMALL_VALUE)))
+        .then(col(nat_col) + lit(1)) // 301 -> 302 e 305 -> 306: Contribuição a Recolher
+        .when(
+            positivo
+                .clone()
+                .and(com_tributada)
+                .and(com_nao_tributada_ou_exportacao.clone()),
+        )
+        .then(col(nat_col) + lit(3)) // 301 -> 304 e 305 -> 308: Passível de Desconto ou Ressarcimento
+        .when(positivo.and(com_nao_tributada_ou_exportacao))
+        .then(col(nat_col) + lit(2)) // 301 -> 303 e 305 -> 307: Passível de Ressarcimento
+        .otherwise(col(nat_col)) // 301 e 305: Passível de Desconto (somente Tributada) ou saldo nulo
+        .cast(DataType::Int64)
+        .alias(nat_col)
+}
+
 fn adicionar_saldo_passivel_de_ressarcimento(
     lazyframe: LazyFrame,
     union_args: UnionArgs,
@@ -924,6 +974,7 @@ fn adicionar_saldo_passivel_de_ressarcimento(
     let cst_col: &str = coluna(Left, "cst");
     let aliq_pis: &str = coluna(Left, "aliq_pis");
     let aliq_cof: &str = coluna(Left, "aliq_cof");
+    let [_, trib, ntrib, export, nao_cumulativa, ..] = COLUNAS_DE_VALOR;
 
     let series = Series::new(nat_col.into(), &[221, 225]);
     let literal_series: Expr = series.to_list_expr()?;
@@ -962,7 +1013,14 @@ fn adicionar_saldo_passivel_de_ressarcimento(
             lit(NULL).cast(DataType::Float64).alias(aliq_cof),
             col(nat_col),
         ])
-        .agg(somar_valores());
+        .agg(somar_valores())
+        .with_columns([classificar_saldo(
+            nat_col,
+            trib,
+            ntrib,
+            export,
+            nao_cumulativa,
+        )]);
 
     // Concatena o dataframe original com as novas linhas de saldo calculadas
     Ok(concat(&[lazyframe, saldos], union_args)?.collect()?.lazy())
@@ -1456,6 +1514,200 @@ mod tests_valores_auxiliares {
     }
 }
 
+/// Run tests with:
+/// cargo test -- --show-output tests_classificar_saldo
+#[cfg(test)]
+mod tests_classificar_saldo {
+    use super::*;
+
+    /// Base de CNPJ fictícia.
+    const CNPJ_FICTICIO: &str = "29.456.789";
+    const MES: &str = "Mês do Período de Apuração";
+
+    /// Naturezas das linhas de saldo dos meses 1, 2 e 3 e do trimestre (nesta ordem).
+    ///
+    /// * `naturezas`: (Crédito Disponível, Saldo), por exemplo (221, 301);
+    /// * `partes`: crédito Tributada, Não Tributada e de Exportação, em cada mês.
+    fn naturezas_do_saldo(naturezas: (i64, i64), partes: [[f64; 3]; 3]) -> JoinResult<Vec<i64>> {
+        let nat = coluna(Left, "natureza");
+        let total: [f64; 3] = std::array::from_fn(|m| partes.iter().map(|p| p[m]).sum());
+        let com_trimestre = |meses: [f64; 3]| -> Vec<f64> {
+            vec![meses[0], meses[1], meses[2], meses.iter().sum()]
+        };
+
+        let mut colunas: Vec<Column> = vec![
+            Column::new("CNPJ Base".into(), [CNPJ_FICTICIO; 4]),
+            Column::new("Ano do Período de Apuração".into(), [2024i64; 4]),
+            Column::new("Trimestre do Período de Apuração".into(), [1i64; 4]),
+            Column::new(MES.into(), [Some(1i64), Some(2), Some(3), None]),
+            Column::new("Tipo de Operação".into(), [6i64; 4]),
+            Column::new("Tipo de Crédito".into(), [None::<i64>; 4]),
+            Column::new(coluna(Left, "cst").into(), [405i64; 4]),
+            Column::new(coluna(Left, "aliq_pis").into(), [None::<f64>; 4]),
+            Column::new(coluna(Left, "aliq_cof").into(), [None::<f64>; 4]),
+            Column::new(nat.into(), [naturezas.0; 4]),
+        ];
+        for (nome, valores) in COLUNAS_DE_VALOR.iter().zip([
+            com_trimestre(total),
+            com_trimestre(partes[0]),
+            com_trimestre(partes[1]),
+            com_trimestre(partes[2]),
+            com_trimestre(total),
+            com_trimestre([0.0; 3]),
+            com_trimestre(total),
+        ]) {
+            colunas.push(Column::new((*nome).into(), valores));
+        }
+
+        let entrada = DataFrame::new(4, colunas)?;
+        let saida =
+            adicionar_saldo_passivel_de_ressarcimento(entrada.lazy(), argumentos_de_uniao())?
+                .filter(
+                    col(nat)
+                        .gt_eq(lit(naturezas.1))
+                        .and(col(nat).lt_eq(lit(naturezas.1 + 3))),
+                )
+                .sort_by_exprs(
+                    vec![col(MES)],
+                    SortMultipleOptions::default().with_nulls_last(true),
+                )
+                .collect()?;
+
+        Ok(saida.column(nat)?.i64()?.iter().flatten().collect())
+    }
+
+    const ZERO: [f64; 3] = [0.0; 3];
+
+    #[test]
+    /// Somente receita Tributada: o crédito só admite desconto (301).
+    fn credito_vinculado_somente_a_receita_tributada_e_passivel_de_desconto() -> JoinResult<()> {
+        let obtido = naturezas_do_saldo((221, 301), [[100.0, 50.0, 0.0], ZERO, ZERO])?;
+
+        assert_eq!(obtido, vec![301, 301, 301, 301]);
+
+        Ok(())
+    }
+
+    #[test]
+    /// Somente Não Tributada ou Exportação (sem Tributada): passível de ressarcimento (303); com Tributada também: 304.
+    fn saldo_positivo_com_receita_nao_tributada_ou_exportacao_e_passivel_de_ressarcimento()
+    -> JoinResult<()> {
+        let partes = [[100.0, 0.0, 0.0], [0.0, 50.0, 0.0], [0.0, 0.0, 20.0]];
+        let obtido = naturezas_do_saldo((221, 301), partes)?;
+
+        // Mês 1: só Tributada; mês 2: só Não Tributada; mês 3: só Exportação; trimestre: as três.
+        assert_eq!(obtido, vec![301, 303, 303, 304]);
+
+        Ok(())
+    }
+
+    #[test]
+    /// Crédito vinculado à receita Tributada e à Não Tributada: passível de desconto ou ressarcimento (304).
+    fn credito_vinculado_a_receita_tributada_e_nao_tributada_e_passivel_de_desconto_ou_ressarcimento()
+    -> JoinResult<()> {
+        let partes = [[100.0, 0.0, 0.0], [50.0, 0.0, 0.0], ZERO];
+        let obtido = naturezas_do_saldo((221, 301), partes)?;
+
+        assert_eq!(obtido, vec![304, 301, 301, 304]);
+
+        Ok(())
+    }
+
+    #[test]
+    /// Saldo negativo é débito (contribuição a recolher), mesmo com crédito vinculado à receita Não Tributada.
+    fn saldo_negativo_e_contribuicao_a_recolher() -> JoinResult<()> {
+        let partes = [[-500.0, 300.0, 0.0], [100.0, 0.0, 0.0], ZERO];
+        let obtido = naturezas_do_saldo((221, 301), partes)?;
+
+        // Mês 1: -500 + 100 = -400 (débito); mês 2: 300 só da Tributada (desconto); mês 3: nulo;
+        // trimestre: -200 + 100 = -100 (débito).
+        assert_eq!(obtido, vec![302, 301, 301, 302]);
+
+        Ok(())
+    }
+
+    #[test]
+    /// COFINS usa as naturezas 305 a 308.
+    fn cofins_usa_as_naturezas_305_a_308() -> JoinResult<()> {
+        let partes = [[-100.0, 0.0, 0.0], [0.0, 30.0, 0.0], ZERO];
+        let obtido = naturezas_do_saldo((225, 305), partes)?;
+        let misto = naturezas_do_saldo((225, 305), [[10.0, 0.0, 0.0], [5.0, 0.0, 0.0], ZERO])?;
+        assert_eq!(misto, vec![308, 305, 305, 308]);
+
+        assert_eq!(obtido, vec![306, 307, 305, 306]);
+
+        Ok(())
+    }
+}
+
+/// Run tests with:
+/// cargo test -- --show-output tests_base_liquida
+#[cfg(test)]
+mod tests_base_liquida {
+    use super::*;
+
+    #[test]
+    /// A linha de soma da base de cálculo dos créditos é líquida da parcela vinculada à receita cumulativa;
+    /// as linhas de origem mantêm o valor declarado, e `Total` = `Valor` líquido + parcela cumulativa.
+    fn soma_da_base_de_calculo_e_liquida_da_parcela_cumulativa() -> JoinResult<()> {
+        let cst = coluna(Left, "cst");
+        let nat = coluna(Left, "natureza");
+        let [
+            valor_bc,
+            trib,
+            ntrib,
+            export,
+            nao_cumulativa,
+            cumulativa,
+            total,
+        ] = COLUNAS_DE_VALOR;
+
+        // Base fictícia: CST 53 (rateado: 900 não cumulativa + 100 cumulativa) e CST 50 (apropriação direta).
+        let entrada = df![
+            "CNPJ Base" => ["29.456.789"; 2],
+            "Ano do Período de Apuração" => [2024i64; 2],
+            "Trimestre do Período de Apuração" => [1i64; 2],
+            "Mês do Período de Apuração" => [1i64; 2],
+            "Tipo de Operação" => [1i64; 2],
+            "Tipo de Crédito" => [1i64; 2],
+            cst => [53i64, 50],
+            "Alíquota de PIS/PASEP (em percentual)" => [1.65; 2],
+            "Alíquota de COFINS (em percentual)" => [7.6; 2],
+            nat => [1i64; 2],
+            valor_bc => [1000.0, 500.0],
+            trib => [Some(600.0), Some(500.0)],
+            ntrib => [Some(300.0), None],
+            export => [None::<f64>, None],
+            nao_cumulativa => [900.0, 500.0],
+            cumulativa => [Some(100.0), None],
+            total => [1000.0, 500.0],
+        ]?;
+
+        let resultado: DataFrame =
+            adicionar_linhas_de_soma_da_bc_dos_creditos(entrada.lazy(), argumentos_de_uniao())?
+                .collect()?;
+
+        let soma = resultado
+            .clone()
+            .lazy()
+            .filter(col(cst).eq(lit(200i64)))
+            .collect()?;
+        assert_eq!(soma.height(), 1);
+
+        let obtido = |df: &DataFrame, nome: &str| -> PolarsResult<Option<f64>> {
+            Ok(df.column(nome)?.f64()?.get(0))
+        };
+        assert_eq!(obtido(&soma, valor_bc)?, Some(1400.0)); // líquida: 900 + 500
+        assert_eq!(obtido(&soma, nao_cumulativa)?, Some(1400.0));
+        assert_eq!(obtido(&soma, cumulativa)?, Some(100.0)); // valores excluídos
+        assert_eq!(obtido(&soma, total)?, Some(1500.0)); // base declarada: 1.400 + 100
+
+        let origem = resultado.lazy().filter(col(cst).eq(lit(53i64))).collect()?;
+        assert_eq!(obtido(&origem, valor_bc)?, Some(1000.0)); // linha de origem: valor declarado
+
+        Ok(())
+    }
+}
 /// Run tests with:
 /// cargo test -- --show-output tests_formatar_valores
 #[cfg(test)]
