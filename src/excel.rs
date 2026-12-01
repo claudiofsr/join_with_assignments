@@ -460,7 +460,7 @@ static MEDIDOR: LazyLock<Medidor> = LazyLock::new(Medidor::new);
 
 impl Medidor {
     /// Espaçamento entre caracteres visíveis (tracking), em unidades do dígito "0".
-    const TRACKING: f64 = 0.05;
+    const TRACKING: f64 = 0.06;
     /// Linhas em que o cabeçalho pode quebrar (ver `set_row_height(0, 64)`).
     const LINHAS_DO_CABECALHO: f64 = 4.0;
 
@@ -716,19 +716,22 @@ mod tests_medidor {
 
     #[test]
     /// Tracking entre glifos visíveis; NFD, ZWSP e BOM não ocupam espaço nem recebem tracking.
+    ///
+    /// cargo test -- --show-output medido_com_tracking
     fn texto_medido_com_tracking_e_largura_zero() {
         for (texto, esperado) in [
             ("", 0.0),
-            ("ab", 2.05),
-            ("abcdeg", 6.25),     // 6 letras + 5 × 0.05
-            ("ab\nabcdeg", 6.25), // a linha mais larga vence
-            ("cafe", 3.75),
-            ("cafe\u{0301}", 3.75), // acento combinante (NFD)
-            ("a\u{200B}b", 2.05),   // ZWSP
+            ("ab", 2.06),
+            ("abcdeg", 6.30),     // 6 letras + 5 × 0.05
+            ("ab\nabcdeg", 6.30), // a linha mais larga vence
+            ("cafe", 3.78),
+            ("cafe\u{0301}", 3.78), // acento combinante (NFD)
+            ("a\u{200B}b", 2.06),   // ZWSP
             ("\u{FEFF}", 0.0),      // BOM
-            (CHAVE_44, 46.15),      // 44 + 43 × 0.05
+            (CHAVE_44, 46.58),      // 44 + 43 × 0.06
         ] {
             let obtido = MEDIDOR.texto(texto);
+            println!("texto: {texto} ; esperado: {esperado} ; obtido: {obtido} ; ");
             assert!(aprox(obtido, esperado), "{texto:?}: {obtido}");
         }
         assert!(MEDIDOR.texto("illi") < MEDIDOR.texto("aaaa"));
