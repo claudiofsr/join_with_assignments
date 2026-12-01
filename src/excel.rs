@@ -263,10 +263,10 @@ pub fn populate_worksheet_data(
     let df_formatted: DataFrame = format_dataframe(df, context.is_itens())?;
     let df_to_excel: DataFrame = format_to_excel(&df_formatted)?;
 
-    let headers = df_to_excel.get_column_names();
-    let col_configs: Vec<FormatKey> = headers
+    let col_configs: Vec<FormatKey> = df_to_excel
+        .columns()
         .iter()
-        .map(|&name| get_format_key(name, context))
+        .map(|col| get_format_key(col, context))
         .collect();
 
     worksheet.set_row_height(0, 64)?;
@@ -411,50 +411,36 @@ pub fn determine_sheet_name(base_name: &str, chunk_index: usize) -> String {
     }
 }
 
-/// Regras de classificação do cabeçalho, avaliadas em ordem: a primeira que casa vence.
-///
-/// Tabela única (Deep DRY) na ordem histórica: Center, Value, Aliquota e Date.
-const REGRAS_DE_FORMATO: &[(&str, FormatKey)] = &[
-    ("Código", FormatKey::Center),
-    ("Registro", FormatKey::Center),
-    ("Chave do Documento", FormatKey::Center),
-    ("Chave da Nota Fiscal Eletrônica", FormatKey::Center),
-    ("Ano do Período de Apuração", FormatKey::Center),
-    ("Trimestre do Período de Apuração", FormatKey::Center),
-    ("Valor", FormatKey::Value),
-    ("ICMS", FormatKey::Value),
-    ("ISS", FormatKey::Value),
-    (
-        "Crédito vinculado à Receita Bruta Não Cumulativa",
-        FormatKey::Value,
-    ),
-    (
-        "Crédito vinculado à Receita Bruta Cumulativa",
-        FormatKey::Value,
-    ),
-    ("Crédito vinculado à Receita Bruta Total", FormatKey::Value),
-    ("PIS: Alíquota ad valorem", FormatKey::Aliquota),
-    ("COFINS: Alíquota ad valorem", FormatKey::Aliquota),
-    ("Alíquota de PIS/PASEP", FormatKey::Aliquota),
-    ("Alíquota de COFINS", FormatKey::Aliquota),
-    ("Data da Emissão", FormatKey::Date),
-    ("Data da Entrada", FormatKey::Date),
-    ("Período de Apuração", FormatKey::Date),
-    ("Dia da Emissão", FormatKey::Date),
-];
+/// Resolve a chave de formatação correspondente à coluna, baseada principalmente no seu tipo de dado (DataType).
+fn get_format_key(column: &Column, context: SheetContext) -> FormatKey {
+    let name = column.name().as_str();
 
-/// Resolve a chave de formatação correspondente ao cabeçalho.
-fn get_format_key(name: &str, context: SheetContext) -> FormatKey {
+    // 1. Exceções contextuais ou baseadas em padrões específicos do nome
     if context.is_itens() && (name.contains("CST") || name.contains("Situação Tributária")) {
         return FormatKey::Default;
     }
     if REGEX_CNPJ_CPF.is_match(name) {
         return FormatKey::Center;
     }
-    REGRAS_DE_FORMATO
-        .iter()
-        .find(|(padrao, _)| name.contains(padrao))
-        .map_or(FormatKey::Default, |(_, chave)| *chave)
+    // Exceção: Alíquotas são Float64, mas exigem formatação de 4 casas decimais (Aliquota) em vez de 2 (Value)
+    if name.contains("Alíquota") {
+        return FormatKey::Aliquota;
+    }
+
+    // 2. Regras baseadas no tipo de variável (DataType) da coluna
+    match column.dtype() {
+        DataType::Date | DataType::Datetime(_, _) | DataType::Time => FormatKey::Date,
+        DataType::Float32 | DataType::Float64 => FormatKey::Value,
+        DataType::Int8
+        | DataType::Int16
+        | DataType::Int32
+        | DataType::Int64
+        | DataType::UInt8
+        | DataType::UInt16
+        | DataType::UInt32
+        | DataType::UInt64 => FormatKey::Center,
+        _ => FormatKey::Default,
+    }
 }
 
 /// Medidor de larguras de coluna, em unidades do Excel (largura do dígito "0" da fonte padrão).
