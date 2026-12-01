@@ -5,7 +5,7 @@
 
 use rust_xlsxwriter::{Color, Format, FormatAlign};
 use std::collections::HashMap;
-
+use std::sync::LazyLock;
 pub const FONT_SIZE: f64 = 14.0;
 pub const HEADER_FONT_SIZE: f64 = 12.0;
 
@@ -24,16 +24,75 @@ pub enum FormatKey {
     Date,
 }
 
+/// Regras de exibição de cada chave: alinhamento e string de formato do Excel.
+///
+/// Fonte única: a geometria de largura ([`FormatoNumerico`]) é derivada destas mesmas strings.
+const REGRAS: [(FormatKey, FormatAlign, Option<&'static str>); 5] = [
+    (FormatKey::Default, FormatAlign::Left, None),
+    (FormatKey::Center, FormatAlign::Center, None),
+    (FormatKey::Value, FormatAlign::Right, Some("#,##0.00")),
+    (FormatKey::Aliquota, FormatAlign::Center, Some("0.0000")),
+    (FormatKey::Date, FormatAlign::Center, Some("dd/mm/yyyy")),
+];
+
+/// Geometria de exibição de um formato numérico de célula.
+///
+/// Derivada da string de `num_format` em [`FormatKey::regras`]: as casas decimais e o
+/// separador de milhar são lidos do formato aplicado à célula, de modo que a medição de
+/// largura em `excel.rs` nunca pode divergir dele.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FormatoNumerico {
+    /// Casas decimais exibidas após o separador decimal.
+    pub casas: u32,
+    /// Meio-ULP de arredondamento: `0.5 / 10^casas` (o Excel arredonda antes de exibir).
+    pub meio_ulp: f64,
+    /// A parte inteira usa separador de milhar.
+    pub milhar: bool,
+}
+
+impl FormatoNumerico {
+    /// Deriva a geometria de um formato numérico do Excel.
+    ///
+    /// `"#,##0.00"` → 2 casas com milhar; `"0.0000"` → 4 casas sem milhar.
+    /// Retorna `None` se não há parte decimal (ex.: `"dd/mm/yyyy"`).
+    pub fn from_num_format(num_format: &str) -> Option<Self> {
+        let (inteira, decimais) = num_format.split_once('.')?;
+        let casas = decimais.chars().filter(|c| matches!(c, '0' | '#')).count() as u32;
+        if casas == 0 {
+            return None;
+        }
+        Some(Self {
+            casas,
+            meio_ulp: 0.5 / 10f64.powi(casas as i32),
+            milhar: inteira.contains(','),
+        })
+    }
+}
+
+/// Geometrias numéricas por chave, derivadas uma única vez das strings de [`FormatKey::regras`].
+static FORMATOS_NUMERICOS: LazyLock<HashMap<FormatKey, FormatoNumerico>> = LazyLock::new(|| {
+    FormatKey::regras()
+        .iter()
+        .filter_map(|&(chave, _, num_fmt)| {
+            num_fmt
+                .and_then(FormatoNumerico::from_num_format)
+                .map(|fmt| (chave, fmt))
+        })
+        .collect()
+});
+
 impl FormatKey {
-    /// Mapeia cada chave de formato à sua respectiva regra de exibição.
-    pub fn new() -> [(FormatKey, FormatAlign, Option<&'static str>); 5] {
-        [
-            (FormatKey::Default, FormatAlign::Left, None),
-            (FormatKey::Center, FormatAlign::Center, None),
-            (FormatKey::Value, FormatAlign::Right, Some("#,##0.00")),
-            (FormatKey::Aliquota, FormatAlign::Center, Some("0.0000")),
-            (FormatKey::Date, FormatAlign::Center, Some("dd/mm/yyyy")),
-        ]
+    /// Regras de exibição de todas as chaves (tabela estática, sem cópia por chamada).
+    pub const fn regras() -> &'static [(FormatKey, FormatAlign, Option<&'static str>)] {
+        &REGRAS
+    }
+
+    /// Geometria numérica da chave, derivada da respectiva string de formato.
+    ///
+    /// `None` para chaves sem formato numérico decimal (`Default`, `Center`, `Date`).
+    #[inline]
+    pub fn formato_numerico(self) -> Option<FormatoNumerico> {
+        FORMATOS_NUMERICOS.get(&self).copied()
     }
 }
 
@@ -68,10 +127,9 @@ impl FormatRegistry {
     /// Instancia um novo registro mapeando todas as permutações de chaves e realces de linha.
     pub fn new(color_saldo: Color) -> Self {
         let mut matrix = HashMap::new();
-        let keys = FormatKey::new();
         let styles = RowStyle::styles_with_colors(color_saldo);
 
-        for (f_key, align, num_fmt) in keys {
+        for &(f_key, align, num_fmt) in FormatKey::regras() {
             for (r_style, color) in styles {
                 let mut f = Format::new()
                     .set_align(align)
@@ -104,5 +162,50 @@ impl FormatRegistry {
             .set_align(FormatAlign::Center)
             .set_align(FormatAlign::VerticalCenter)
             .set_font_size(HEADER_FONT_SIZE)
+    }
+}
+/// Run tests with:
+/// cargo test -- --show-output tests_formato_numerico
+#[cfg(test)]
+mod tests_formato_numerico {
+    use super::*;
+
+    #[test]
+    fn formato_valor_deriva_duas_casas_com_milhar() {
+        let f = FormatoNumerico::from_num_format("#,##0.00").unwrap();
+        assert_eq!(f.casas, 2);
+        assert!(f.milhar);
+        // Regressão: bit-idêntico ao literal histórico usado na medição.
+        assert_eq!(f.meio_ulp.to_bits(), 0.005f64.to_bits());
+    }
+
+    #[test]
+    fn formato_aliquota_deriva_quatro_casas_sem_milhar() {
+        let f = FormatoNumerico::from_num_format("0.0000").unwrap();
+        assert_eq!(f.casas, 4);
+        assert!(!f.milhar);
+        assert_eq!(f.meio_ulp.to_bits(), 0.00005f64.to_bits());
+    }
+
+    #[test]
+    fn formato_de_data_nao_tem_geometria_numerica() {
+        assert_eq!(FormatoNumerico::from_num_format("dd/mm/yyyy"), None);
+    }
+
+    #[test]
+    fn chaves_numericas_expoem_a_geometria_derivada() {
+        let valor = FormatKey::Value.formato_numerico().unwrap();
+        assert_eq!(valor.casas, 2);
+        assert!(valor.milhar);
+        let aliquota = FormatKey::Aliquota.formato_numerico().unwrap();
+        assert_eq!(aliquota.casas, 4);
+        assert!(!aliquota.milhar);
+    }
+
+    #[test]
+    fn chaves_sem_formato_numerico_retornam_none() {
+        for chave in [FormatKey::Default, FormatKey::Center, FormatKey::Date] {
+            assert!(chave.formato_numerico().is_none(), "{chave:?}");
+        }
     }
 }

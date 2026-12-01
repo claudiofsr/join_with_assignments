@@ -474,6 +474,9 @@ impl PolarsExcelWriter {
                 };
 
                 // Map Polars AnyValue types to Excel/rust_xlsxwriter types.
+                // A largura das colunas é responsabilidade exclusiva de `excel::auto_fit`,
+                // executado antes da gravação: em modo ConstantMemory o XML de colunas é
+                // persistido antes das linhas, e alterá-lo depois não tem efeito.
                 match any_value {
                     // Write the number types to the worksheet.
                     AnyValue::Int8(value) => write_value(worksheet, row, col, value, format)?,
@@ -525,14 +528,12 @@ impl PolarsExcelWriter {
                         };
 
                         write_value(worksheet, row, col, &value, format)?;
-                        worksheet.set_column_width(col, 22)?;
                     }
 
                     AnyValue::Date(value) => {
                         let value = date32_to_date(value);
 
                         write_value(worksheet, row, col, &value, format)?;
-                        worksheet.set_column_width(col, 14)?;
                     }
 
                     AnyValue::Time(value) => {
