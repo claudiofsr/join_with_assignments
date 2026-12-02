@@ -26,7 +26,7 @@ use crate::{
 const MAX_NUMBER_OF_ROWS: usize = 1_000_000;
 /// Largura mínima e máxima de coluna, em unidades do Excel (largura do dígito "0" da fonte padrão).
 const WIDTH_MIN: f64 = 10.0;
-const WIDTH_MAX: f64 = 150.0;
+const WIDTH_MAX: f64 = 160.0;
 /// Tamanho da fonte padrão do Excel (Calibri 11): referência da unidade de largura.
 const FONTE_PADRAO: f64 = 11.0;
 /// Largura, em pixels, do dígito "0" da fonte padrão do Excel (Calibri 11, 96 dpi): base da unidade de largura.
@@ -261,7 +261,13 @@ pub fn populate_worksheet_data(
 ) -> JoinResult<()> {
     let context = SheetContext::from_name(sheet_name)?;
     let df_formatted: DataFrame = format_dataframe(df, context.is_itens())?;
-    let df_to_excel: DataFrame = format_to_excel(&df_formatted)?;
+    let mut df_to_excel: DataFrame = format_to_excel(&df_formatted)?;
+    if df_to_excel.first_col_n_chunks() > 1 {
+        df_to_excel.rechunk_mut();
+    }
+
+    let _ = validar_num_colunas(df_to_excel.width())?;
+    let _ = validar_num_linhas(df_to_excel.height())?;
 
     let col_configs: Vec<FormatKey> = df_to_excel
         .columns()
@@ -315,7 +321,7 @@ pub fn populate_worksheet_data(
     writer.set_freeze_panes(1, 0);
 
     // O auto-fit em paralelo é seguro para todos os modos antes de persistir os dados no disco
-    MEDIDOR.auto_fit(&df_to_excel, worksheet, &col_configs)?;
+    auto_fit(&df_to_excel, worksheet, &col_configs)?;
     writer.set_col_configs(col_configs);
 
     // MODIFICAÇÃO: Se for a aba de Itens, desativa a tabela única e adiciona os blocos segmentados
@@ -333,7 +339,8 @@ pub fn populate_worksheet_data(
 /// Divide e adiciona dinamicamente tabelas baseando-se no Side das colunas presentes no DataFrame.
 fn add_segmented_tables(worksheet: &mut Worksheet, df: &DataFrame) -> JoinResult<()> {
     let headers = df.get_column_names();
-    let row_number = df.height() as u32;
+    let _ = validar_num_colunas(headers.len())?;
+    let row_number = validar_num_linhas(df.height())?;
     let side_map = &*SIDE_MAP;
 
     if headers.is_empty() {
@@ -443,241 +450,302 @@ fn get_format_key(column: &Column, context: SheetContext) -> FormatKey {
     }
 }
 
-/// Medidor de larguras de coluna, em unidades do Excel (largura do dígito "0" da fonte padrão).
-///
-/// * Os métodos de medição são **puros**: dependem apenas dos argumentos e da configuração
-///   imutável, resolvida uma única vez em [`Medidor::new`] (não por coluna).
-/// * [`Medidor::auto_fit`] é a única fronteira com efeito colateral: escreve na planilha.
-#[derive(Debug, Clone, Copy)]
-struct Medidor {
-    escala_dos_dados: f64,
-    escala_do_cabecalho: f64,
-    limite_dos_dados: f64,
+/// Espaçamento entre caracteres visíveis (tracking), em unidades do dígito "0".
+const TRACKING: f64 = 0.05;
+/// Linhas em que o cabeçalho pode quebrar (ver `set_row_height(0, 64)`).
+const LINHAS_DO_CABECALHO: f64 = 4.0;
+
+/// Garante que a quantidade de colunas cabe no limite do Excel (`COLUNAS_MAX_EXCEL` <= `u16::MAX`).
+#[inline]
+fn validar_num_colunas(num_cols: usize) -> JoinResult<u16> {
+    if num_cols > COLUNAS_MAX_EXCEL {
+        return Err(JoinError::Other(format!(
+            "auto_fit: {} colunas excedem o limite de {COLUNAS_MAX_EXCEL} do Excel.",
+            num_cols
+        )));
+    }
+    Ok(num_cols as u16)
 }
 
-/// Medidor único do processo: a configuração deriva apenas de constantes de compilação.
-static MEDIDOR: LazyLock<Medidor> = LazyLock::new(Medidor::new);
+/// Garante que a quantidade de linhas cabe em `u32` (limite da API do `rust_xlsxwriter`).
+#[inline]
+fn validar_num_linhas(num_rows: usize) -> JoinResult<u32> {
+    u32::try_from(num_rows)
+        .map_err(|_| JoinError::Other(format!("Nº de linhas ({num_rows}) excede o limite u32.")))
+}
 
-impl Medidor {
-    /// Espaçamento entre caracteres visíveis (tracking), em unidades do dígito "0".
-    const TRACKING: f64 = 0.06;
-    /// Linhas em que o cabeçalho pode quebrar (ver `set_row_height(0, 64)`).
-    const LINHAS_DO_CABECALHO: f64 = 4.0;
+/// Escala de uma fonte em relação à fonte padrão do Excel.
+///
+/// O Excel desenha cada dígito com um número inteiro de pixels: na fonte 14 o dígito
+/// ocupa 9 pixels (e não 8,9), diferença que se acumula nas chaves de 44 dígitos.
+#[inline]
+fn escala_da_fonte(tamanho: f64) -> f64 {
+    (PIXELS_DO_DIGITO_PADRAO * tamanho / FONTE_PADRAO).round() / PIXELS_DO_DIGITO_PADRAO
+}
 
-    /// Resolve as escalas de fonte uma única vez por medidor.
-    fn new() -> Self {
-        let escala_dos_dados = Self::escala_da_fonte(FONT_SIZE);
-        Self {
-            escala_dos_dados,
-            escala_do_cabecalho: Self::escala_da_fonte(HEADER_FONT_SIZE),
-            limite_dos_dados: WIDTH_MAX / escala_dos_dados,
-        }
+/// Largura bruta de dados a partir da qual a coluna já satura em `WIDTH_MAX`.
+#[inline]
+fn teto_largura_dados() -> f64 {
+    (WIDTH_MAX - MARGEM) / escala_da_fonte(FONT_SIZE) + 1.0
+}
+
+/// Largura de um caractere, em múltiplos do dígito "0" (aproximação da fonte Calibri).
+#[inline]
+fn largura_caractere(c: char) -> f64 {
+    match c {
+        ' ' => 0.45,
+        '.' | ',' | ':' | ';' | '!' | '|' | '\'' | 'i' | 'j' | 'l' | 'I' => 0.5,
+        '(' | ')' | '[' | ']' | '-' | '/' | 'f' | 'r' | 't' => 0.6,
+        'w' => 1.1,
+        'm' => 1.5,
+        'M' | 'W' => 1.45,
+        // Acentos combinantes (NFD) e caracteres de largura zero não ocupam espaço.
+        '\u{0300}'..='\u{036F}' | '\u{200B}'..='\u{200D}' | '\u{FEFF}' => 0.0,
+        // Ideogramas e caracteres de largura total ocupam duas células.
+        c if (c as u32) >= 0x2E80 => 2.0,
+        c if c.is_uppercase() => 1.15,
+        _ => 1.0,
     }
+}
 
-    /// Escala de uma fonte em relação à fonte padrão do Excel.
-    ///
-    /// O Excel desenha cada dígito com um número inteiro de pixels: na fonte 14 o dígito
-    /// ocupa 9 pixels (e não 8,9), diferença que se acumula nas chaves de 44 dígitos.
-    fn escala_da_fonte(tamanho: f64) -> f64 {
-        (PIXELS_DO_DIGITO_PADRAO * tamanho / FONTE_PADRAO).round() / PIXELS_DO_DIGITO_PADRAO
-    }
-
-    /// Largura de um caractere, em múltiplos do dígito "0" (aproximação da fonte Calibri).
-    fn caractere(&self, c: char) -> f64 {
-        match c {
-            ' ' => 0.45,
-            '.' | ',' | ':' | ';' | '!' | '|' | '\'' | 'i' | 'j' | 'l' | 'I' => 0.5,
-            '(' | ')' | '[' | ']' | '-' | '/' | 'f' | 'r' | 't' => 0.6,
-            'w' => 1.1,
-            'm' => 1.5,
-            'M' | 'W' => 1.45,
-            // Acentos combinantes (NFD) e caracteres de largura zero não ocupam espaço.
-            c if ('\u{0300}'..='\u{036F}').contains(&c) => 0.0,
-            '\u{200B}'..='\u{200D}' | '\u{FEFF}' => 0.0,
-            // Ideogramas e caracteres de largura total ocupam duas células.
-            c if (c as u32) >= 0x2E80 => 2.0,
-            c if c.is_uppercase() => 1.15,
-            _ => 1.0,
-        }
-    }
-
-    /// Largura do texto: a da sua linha mais larga, com tracking entre glifos visíveis.
-    ///
-    /// Caracteres de largura zero anexam-se ao glifo anterior: não ocupam espaço nem
-    /// recebem tracking. Chave de 44 dígitos: 44 + 43 × 0.05 = 46.15 ul.
-    fn texto(&self, texto: &str) -> f64 {
-        texto
-            .lines()
-            .map(|linha| {
-                let mut largura = 0.0_f64;
-                let mut anterior_visivel = false;
-                for c in linha.chars() {
-                    let glifo = self.caractere(c);
-                    if glifo > 0.0 {
-                        if anterior_visivel {
-                            largura += Self::TRACKING;
-                        }
-                        largura += glifo;
-                        anterior_visivel = true;
+/// Largura do texto: a da sua linha mais larga, com tracking entre glifos visíveis.
+///
+/// Caracteres de largura zero anexam-se ao glifo anterior: não ocupam espaço nem
+/// recebem tracking. Chave de 44 dígitos: 44 + 43 × 0,05 = 46,15.
+fn largura_texto(texto: &str) -> f64 {
+    texto
+        .lines()
+        .map(|linha| {
+            let mut largura = 0.0_f64;
+            let mut anterior_visivel = false;
+            for c in linha.chars() {
+                let glifo = largura_caractere(c);
+                if glifo > 0.0 {
+                    if anterior_visivel {
+                        largura += TRACKING;
                     }
+                    largura += glifo;
+                    anterior_visivel = true;
                 }
-                largura
-            })
-            .fold(0.0, f64::max)
-    }
+            }
+            largura
+        })
+        .fold(0.0, f64::max)
+}
 
-    /// Dígitos da parte inteira; não finitos devolvem 1 por segurança (ver [`Self::numero`]).
-    fn digitos(&self, valor: f64) -> usize {
-        let inteiro = valor.abs().trunc();
-        if !inteiro.is_finite() || inteiro < 1.0 {
-            1
-        } else {
-            inteiro.log10().floor() as usize + 1
+/// Dígitos da parte inteira; não finitos devolvem 1 por segurança.
+#[inline]
+fn digitos_inteiros(valor: f64) -> usize {
+    let inteiro = valor.abs().trunc();
+    if !inteiro.is_finite() || inteiro < 1.0 {
+        1
+    } else {
+        inteiro.log10().floor() as usize + 1
+    }
+}
+
+/// Largura de um real conforme o formato da coluna (fonte única em `format.rs`).
+///
+/// A parte inteira é contada sobre o valor já arredondado pelo formato (999,999 exibe
+/// "1.000,00"); NaN e infinitos são medidos como texto, sem overflow.
+fn largura_numero(valor: f64, chave: FormatKey) -> f64 {
+    if !valor.is_finite() {
+        return largura_texto(&valor.to_string());
+    }
+    let Some(formato) = chave.formato_numerico() else {
+        return largura_texto(&valor.to_string());
+    };
+    let digitos = digitos_inteiros(valor.abs() + formato.meio_ulp);
+    let virgula = largura_caractere(',');
+    let milhares = if formato.milhar {
+        ((digitos - 1) / 3) as f64 * virgula
+    } else {
+        0.0
+    };
+    let sinal = if valor < 0.0 {
+        largura_caractere('-')
+    } else {
+        0.0
+    };
+    sinal + digitos as f64 + milhares + virgula + formato.casas as f64
+}
+
+/// Largura de um inteiro conforme o formato da coluna (sem alocação de String).
+fn largura_inteiro(valor: i128, chave: FormatKey) -> f64 {
+    if chave.formato_numerico().is_some() {
+        return largura_numero(valor as f64, chave);
+    }
+    let inteiro = valor.unsigned_abs();
+    let digitos = if inteiro == 0 {
+        1
+    } else {
+        inteiro.ilog10() as usize + 1
+    };
+    let sinal = if valor < 0 {
+        largura_caractere('-')
+    } else {
+        0.0
+    };
+    sinal + digitos as f64
+}
+
+/// Largura máxima de uma coluna de strings, sem boxing de `AnyValue`:
+/// poda strings curtas pelo limite superior por byte (`1.5 + TRACKING`) e para no teto.
+fn largura_strings(ca: &StringChunked, limite: f64) -> f64 {
+    const MAX_POR_BYTE: f64 = 1.5 + TRACKING;
+    let mut dados = 0.0_f64;
+
+    for s in ca.iter().flatten() {
+        if (s.len() as f64) * MAX_POR_BYTE <= dados {
+            continue;
+        }
+        dados = dados.max(largura_texto(s));
+        if dados >= limite {
+            break;
         }
     }
 
-    /// Largura do sinal de menos (zero quando o valor não é negativo).
-    fn sinal(&self, negativo: bool) -> f64 {
-        if negativo { self.caractere('-') } else { 0.0 }
-    }
+    dados
+}
 
-    /// Largura de um real conforme o formato da coluna (fonte única em `format.rs`).
-    ///
-    /// A parte inteira é contada sobre o valor já arredondado pelo formato (999,999 exibe
-    /// "1.000,00"); NaN e infinitos são gravados como texto e medidos como tal, sem overflow.
-    fn numero(&self, valor: f64, chave: FormatKey) -> f64 {
-        if !valor.is_finite() {
-            return self.texto(&valor.to_string());
+fn largura_bool(ca: &BooleanChunked) -> f64 {
+    let mut tem_true = false;
+    for opt in ca.iter() {
+        match opt {
+            Some(false) => return largura_texto("false"),
+            Some(true) => tem_true = true,
+            None => {}
         }
-        let Some(formato) = chave.formato_numerico() else {
-            return self.texto(&valor.to_string());
-        };
-        let digitos = self.digitos(valor.abs() + formato.meio_ulp);
-        let virgula = self.caractere(',');
-        let milhares = if formato.milhar {
-            ((digitos - 1) / 3) as f64 * virgula
-        } else {
-            0.0
-        };
-        let parte_inteira = self.sinal(valor < 0.0) + digitos as f64 + milhares;
-        parte_inteira + virgula + formato.casas as f64
     }
+    if tem_true { largura_texto("true") } else { 0.0 }
+}
 
-    /// Largura de um inteiro conforme o formato da coluna (sem alocação de String).
-    fn inteiro(&self, valor: i128, chave: FormatKey) -> f64 {
-        if chave.formato_numerico().is_some() {
-            return self.numero(valor as f64, chave);
-        }
-        let inteiro = valor.unsigned_abs();
-        let digitos = if inteiro == 0 {
-            1
-        } else {
-            inteiro.ilog10() as usize + 1
-        };
-        self.sinal(valor < 0) + digitos as f64
-    }
-
-    /// Largura de uma célula (valores nulos não ocupam espaço).
-    fn celula(&self, valor: &AnyValue, chave: FormatKey) -> f64 {
-        match valor {
+/// Fallback tipado para tipos menos comuns (ex.: `Int8`/`Int16`/`UInt16`, listas).
+fn largura_fallback(series: &Series, chave: FormatKey, limite: f64) -> f64 {
+    let mut dados = 0.0_f64;
+    for valor in series.iter() {
+        let largura = match valor {
             AnyValue::Null => 0.0,
-            AnyValue::String(s) => self.texto(s),
-            AnyValue::StringOwned(s) => self.texto(s),
-            AnyValue::Float64(v) => self.numero(*v, chave),
-            AnyValue::Float32(v) => self.numero(f64::from(*v), chave),
-            AnyValue::Int8(v) => self.inteiro(i128::from(*v), chave),
-            AnyValue::Int16(v) => self.inteiro(i128::from(*v), chave),
-            AnyValue::Int32(v) => self.inteiro(i128::from(*v), chave),
-            AnyValue::Int64(v) => self.inteiro(i128::from(*v), chave),
-            AnyValue::Int128(v) => self.inteiro(*v, chave),
-            AnyValue::UInt8(v) => self.inteiro(i128::from(*v), chave),
-            AnyValue::UInt16(v) => self.inteiro(i128::from(*v), chave),
-            AnyValue::UInt32(v) => self.inteiro(i128::from(*v), chave),
-            AnyValue::UInt64(v) => self.inteiro(i128::from(*v), chave),
-            AnyValue::Boolean(v) => self.texto(if *v { "true" } else { "false" }),
+            AnyValue::String(s) => largura_texto(s),
+            AnyValue::StringOwned(s) => largura_texto(&s),
+            AnyValue::Float64(v) => largura_numero(v, chave),
+            AnyValue::Float32(v) => largura_numero(f64::from(v), chave),
+            AnyValue::Int8(v) => largura_inteiro(i128::from(v), chave),
+            AnyValue::Int16(v) => largura_inteiro(i128::from(v), chave),
+            AnyValue::Int32(v) => largura_inteiro(i128::from(v), chave),
+            AnyValue::Int64(v) => largura_inteiro(i128::from(v), chave),
+            AnyValue::Int128(v) => largura_inteiro(v, chave),
+            AnyValue::UInt8(v) => largura_inteiro(i128::from(v), chave),
+            AnyValue::UInt16(v) => largura_inteiro(i128::from(v), chave),
+            AnyValue::UInt32(v) => largura_inteiro(i128::from(v), chave),
+            AnyValue::UInt64(v) => largura_inteiro(i128::from(v), chave),
+            AnyValue::Boolean(v) => largura_texto(if v { "true" } else { "false" }),
             AnyValue::Date(_) => LARGURA_DATE,
             AnyValue::Datetime(..) => LARGURA_DATETIME,
             AnyValue::Time(_) => LARGURA_TIME,
-            outro => self.texto(&outro.to_string()),
-        }
-    }
-
-    /// Maior largura entre as células da coluna, com parada antecipada ao atingir o limite.
-    ///
-    /// Colunas temporais têm largura constante: resolvidas sem varrer as linhas.
-    fn dados(&self, series: &Series, chave: FormatKey) -> f64 {
-        let constante = match series.dtype() {
-            DataType::Date => Some(LARGURA_DATE),
-            DataType::Time => Some(LARGURA_TIME),
-            DataType::Datetime(_, _) => Some(LARGURA_DATETIME),
-            _ => None,
+            outro => largura_texto(&outro.to_string()),
         };
-        if let Some(largura) = constante {
-            return if series.null_count() < series.len() {
-                largura
-            } else {
-                0.0
-            };
+        dados = dados.max(largura);
+        if dados >= limite {
+            break;
         }
-        let mut dados = 0.0_f64;
-        for valor in series.iter() {
-            dados = dados.max(self.celula(&valor, chave));
-            if dados >= self.limite_dos_dados {
-                break; // Já atingiu o limite: não é preciso medir o restante.
+    }
+    dados
+}
+
+macro_rules! largura_int_simd {
+    ($ca:expr, $chave:expr) => {{
+        let ca = $ca?;
+        match (ca.min(), ca.max()) {
+            (Some(min), Some(max)) => largura_inteiro(i128::from(min), $chave)
+                .max(largura_inteiro(i128::from(max), $chave)),
+            _ => 0.0,
+        }
+    }};
+}
+
+macro_rules! largura_float_simd {
+    ($ca:expr, $chave:expr) => {{
+        let ca = $ca?;
+        match (ca.min(), ca.max()) {
+            (Some(min), Some(max)) if min.is_finite() && max.is_finite() => {
+                largura_numero(f64::from(min), $chave).max(largura_numero(f64::from(max), $chave))
             }
+            _ => ca.iter().flatten().fold(0.0_f64, |acc, v| {
+                acc.max(largura_numero(f64::from(v), $chave))
+            }),
         }
-        dados
+    }};
+}
+
+/// Maior largura entre as células da coluna, usando caminho rápido por tipo (O(1) em
+/// temporais, min/max vetorizado em numéricos e iteração direta sem `AnyValue` em strings).
+fn largura_dados(series: &Series, chave: FormatKey) -> JoinResult<f64> {
+    if series.null_count() == series.len() {
+        return Ok(0.0);
     }
 
-    /// Largura da coluna (unidades do Excel) para os dados e o cabeçalho.
-    ///
-    /// O cabeçalho quebra em até [`Self::LINHAS_DO_CABECALHO`] linhas, mas nunca abaixo da
-    /// sua palavra mais larga; soma-se a `MARGEM` e limita-se entre `WIDTH_MIN`/`WIDTH_MAX`.
-    fn coluna(&self, series: &Series, chave: FormatKey) -> f64 {
-        let nome = series.name().as_str();
-        let palavra_mais_larga = nome
-            .split_whitespace()
-            .map(|palavra| self.texto(palavra))
-            .fold(0.0, f64::max);
-        let maior_linha = self.texto(nome) / Self::LINHAS_DO_CABECALHO;
-        let cabecalho = palavra_mais_larga.max(maior_linha) * self.escala_do_cabecalho;
-        let dados = self.dados(series, chave);
-        ((dados * self.escala_dos_dados).max(cabecalho) + MARGEM)
+    let limite = teto_largura_dados();
+    let dados = match series.dtype() {
+        DataType::Date => LARGURA_DATE,
+        DataType::Time => LARGURA_TIME,
+        DataType::Datetime(_, _) => LARGURA_DATETIME,
+        DataType::Boolean => largura_bool(series.bool()?),
+        DataType::String => largura_strings(series.str()?, limite),
+        DataType::Int32 => largura_int_simd!(series.i32(), chave),
+        DataType::Int64 => largura_int_simd!(series.i64(), chave),
+        DataType::UInt32 => largura_int_simd!(series.u32(), chave),
+        DataType::UInt64 => largura_int_simd!(series.u64(), chave),
+        DataType::Float32 => largura_float_simd!(series.f32(), chave),
+        DataType::Float64 => largura_float_simd!(series.f64(), chave),
+        _ => largura_fallback(series, chave, limite),
+    };
+
+    Ok(dados)
+}
+
+/// Largura da coluna (unidades do Excel) para os dados e o cabeçalho.
+///
+/// O cabeçalho quebra em até `LINHAS_DO_CABECALHO` linhas, mas nunca abaixo da
+/// sua palavra mais larga; soma-se a `MARGEM` e limita-se entre `WIDTH_MIN`/`WIDTH_MAX`.
+fn largura_coluna(series: &Series, chave: FormatKey) -> JoinResult<f64> {
+    let nome = series.name().as_str();
+    let palavra_mais_larga = nome
+        .split_whitespace()
+        .map(largura_texto)
+        .fold(0.0, f64::max);
+    let maior_linha = largura_texto(nome) / LINHAS_DO_CABECALHO;
+    let cabecalho = palavra_mais_larga.max(maior_linha) * escala_da_fonte(HEADER_FONT_SIZE);
+    let dados = largura_dados(series, chave)?;
+
+    Ok(
+        ((dados * escala_da_fonte(FONT_SIZE)).max(cabecalho) + MARGEM)
             .ceil()
-            .clamp(WIDTH_MIN, WIDTH_MAX)
-    }
+            .clamp(WIDTH_MIN, WIDTH_MAX),
+    )
+}
 
-    /// Ajusta a largura de cada coluna ao conteúdo exibido (em paralelo, uma coluna por tarefa).
-    ///
-    /// `chaves` reusa os formatos já resolvidos por [`populate_worksheet_data`] (Deep DRY).
-    /// Única fronteira com efeito colateral do medidor.
-    fn auto_fit(
-        &self,
-        df: &DataFrame,
-        worksheet: &mut Worksheet,
-        chaves: &[FormatKey],
-    ) -> JoinResult<()> {
-        // O Excel admite no máximo COLUNAS_MAX_EXCEL colunas; acima disso, o índice u16 truncaria.
-        if df.width() > COLUNAS_MAX_EXCEL {
-            return Err(JoinError::Other(format!(
-                "auto_fit: {} colunas excedem o limite de {COLUNAS_MAX_EXCEL} do Excel.",
-                df.width()
-            )));
-        }
-        let larguras: Vec<f64> = df
-            .columns()
-            .par_iter()
-            .enumerate()
-            .map(|(i, coluna)| {
-                let chave = chaves.get(i).copied().unwrap_or(FormatKey::Default);
-                self.coluna(coluna.as_materialized_series(), chave)
-            })
-            .collect();
-        for (i, largura) in larguras.into_iter().enumerate() {
-            worksheet.set_column_width(i as u16, largura)?;
-        }
-        Ok(())
+/// Ajusta a largura de cada coluna ao conteúdo exibido (em paralelo, uma coluna por tarefa).
+///
+/// `chaves` reusa os formatos já resolvidos por [`populate_worksheet_data`] (Deep DRY).
+/// Única fronteira com efeito colateral da medição.
+fn auto_fit(df: &DataFrame, worksheet: &mut Worksheet, chaves: &[FormatKey]) -> JoinResult<()> {
+    let _ = validar_num_colunas(df.width())?;
+
+    let larguras = df
+        .columns()
+        .par_iter()
+        .enumerate()
+        .map(|(i, coluna)| {
+            let chave = chaves.get(i).copied().unwrap_or(FormatKey::Default);
+            largura_coluna(coluna.as_materialized_series(), chave)
+        })
+        .collect::<JoinResult<Vec<f64>>>()?;
+
+    for (i, largura) in larguras.into_iter().enumerate() {
+        worksheet.set_column_width(i as u16, largura)?;
     }
+    Ok(())
 }
 
 /// Trunca dados extensos de texto e redefine os tipos de inteiro mapeados para o Excel.
@@ -700,10 +768,11 @@ fn format_to_excel(df: &DataFrame) -> PolarsResult<DataFrame> {
         .collect();
     df.clone().lazy().with_columns(exprs).collect()
 }
+
 /// Run tests with:
-/// cargo test -- --show-output tests_medidor
+/// cargo test -- --show-output tests_auto_fit
 #[cfg(test)]
-mod tests_medidor {
+mod tests_auto_fit {
     use super::*;
 
     /// Chave de acesso fictícia de 44 dígitos (dados sigilosos nunca são versionados).
@@ -717,31 +786,30 @@ mod tests_medidor {
     #[test]
     /// Tracking entre glifos visíveis; NFD, ZWSP e BOM não ocupam espaço nem recebem tracking.
     ///
-    /// cargo test -- --show-output medido_com_tracking
+    /// cargo test -- --show-output texto_medido_com_tracking
     fn texto_medido_com_tracking_e_largura_zero() {
         for (texto, esperado) in [
             ("", 0.0),
-            ("ab", 2.06),
-            ("abcdeg", 6.30),     // 6 letras + 5 × 0.05
-            ("ab\nabcdeg", 6.30), // a linha mais larga vence
-            ("cafe", 3.78),
-            ("cafe\u{0301}", 3.78), // acento combinante (NFD)
-            ("a\u{200B}b", 2.06),   // ZWSP
+            ("ab", 2.05),
+            ("abcdeg", 6.25),     // 6 letras + 5 × 0.05
+            ("ab\nabcdeg", 6.25), // a linha mais larga vence
+            ("cafe", 3.75),
+            ("cafe\u{0301}", 3.75), // acento combinante (NFD)
+            ("a\u{200B}b", 2.05),   // ZWSP
             ("\u{FEFF}", 0.0),      // BOM
-            (CHAVE_44, 46.58),      // 44 + 43 × 0.06
+            (CHAVE_44, 46.15),      // 44 + 43 × 0.05
         ] {
-            let obtido = MEDIDOR.texto(texto);
-            println!("texto: {texto} ; esperado: {esperado} ; obtido: {obtido} ; ");
+            let obtido = largura_texto(texto);
             assert!(aprox(obtido, esperado), "{texto:?}: {obtido}");
         }
-        assert!(MEDIDOR.texto("illi") < MEDIDOR.texto("aaaa"));
-        assert!(MEDIDOR.texto("aaaa") < MEDIDOR.texto("MMMM"));
+        assert!(largura_texto("illi") < largura_texto("aaaa"));
+        assert!(largura_texto("aaaa") < largura_texto("MMMM"));
     }
 
     #[test]
-    /// Reais e inteiros seguem o formato da célula, inclusive o carry do arredondamento.
+    /// Reais e inteiros seguem o formato da célula, inclusive o carry do arredondamento e SIMD min/max.
     /// Regressão: NaN/Inf eram medidos como número e causavam overflow no cálculo.
-    fn numeros_e_inteiros_seguem_o_formato_da_celula() {
+    fn numeros_e_inteiros_seguem_o_formato_da_celula() -> JoinResult<()> {
         for (valor, chave, esperado) in [
             (1_234_567.89, FormatKey::Value, 10.5),
             (-0.5, FormatKey::Value, 4.1),
@@ -749,28 +817,46 @@ mod tests_medidor {
             (1.65, FormatKey::Aliquota, 5.5),
             (9.99999, FormatKey::Aliquota, 6.5), // exibe "10.0000"
         ] {
-            let obtido = MEDIDOR.numero(valor, chave);
+            let obtido = largura_numero(valor, chave);
             assert!(aprox(obtido, esperado), "{valor} {chave:?}: {obtido}");
         }
-        // Inteiros herdam o formato da coluna, não o texto cru.
-        let exibido = MEDIDOR.numero(1_234_567.0, FormatKey::Value);
-        for celula in [AnyValue::Int64(1_234_567), AnyValue::UInt32(1_234_567)] {
-            assert!(aprox(MEDIDOR.celula(&celula, FormatKey::Value), exibido));
-        }
-        for (celula, esperado) in [
-            (AnyValue::Int64(-12_345), 5.6),
-            (AnyValue::UInt64(0), 1.0),
-            (AnyValue::Null, 0.0),
+
+        // Inteiros via SIMD min/max herdam o formato da coluna, não o texto cru.
+        let exibido = largura_numero(1_234_567.0, FormatKey::Value);
+        let s_i64 = Series::new("v".into(), [Some(-5i64), None, Some(1_234_567i64)]);
+        let s_u32 = Series::new("v".into(), [Some(0u32), Some(1_234_567u32)]);
+        assert!(aprox(largura_dados(&s_i64, FormatKey::Value)?, exibido));
+        assert!(aprox(largura_dados(&s_u32, FormatKey::Value)?, exibido));
+
+        for (serie, esperado) in [
+            (Series::new("i".into(), [-12_345i64, 999]), 5.6),
+            (Series::new("z".into(), [0u64]), 1.0),
+            (Series::new("n".into(), [None::<i64>, None]), 0.0),
+            (
+                Series::new("b".into(), [Some(true), Some(false)]),
+                largura_texto("false"),
+            ),
+            (
+                Series::new("t".into(), [Some(true), None]),
+                largura_texto("true"),
+            ),
         ] {
-            let obtido = MEDIDOR.celula(&celula, FormatKey::Default);
-            assert!(aprox(obtido, esperado), "{celula:?}: {obtido}");
+            let obtido = largura_dados(&serie, FormatKey::Default)?;
+            assert!(aprox(obtido, esperado), "{}: {obtido}", serie.name());
         }
+
+        // NaN e Infinitos em Float64 caem no fallback sem overflow nem pânico.
+        let s_nan = Series::new("f".into(), [f64::NAN, f64::INFINITY, f64::NEG_INFINITY]);
+        let l_nan = largura_dados(&s_nan, FormatKey::Value)?;
+        assert!(l_nan.is_finite() && l_nan > 0.0);
+
         for valor in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             for chave in [FormatKey::Value, FormatKey::Aliquota, FormatKey::Default] {
-                let largura = MEDIDOR.numero(valor, chave);
+                let largura = largura_numero(valor, chave);
                 assert!(largura.is_finite() && largura >= 0.0, "{valor} {chave:?}");
             }
         }
+        Ok(())
     }
 
     #[test]
@@ -778,43 +864,44 @@ mod tests_medidor {
     /// larguras fixas do escritor (14 para data e 22 para data-hora).
     fn largura_da_coluna_respeita_conteudo_cabecalho_e_limites() -> JoinResult<()> {
         let vazia = Series::new("Código".into(), [None::<&str>, None]);
-        let largura = MEDIDOR.coluna(&vazia, FormatKey::Default);
+        let largura = largura_coluna(&vazia, FormatKey::Default)?;
         assert!((WIDTH_MIN..WIDTH_MIN + 2.0).contains(&largura), "{largura}");
 
-        let enorme = Series::new("Texto".into(), vec!["x".repeat(1000)]);
+        // Poda de strings curtas após saturar em WIDTH_MAX.
+        let enorme = Series::new("Texto".into(), ["x".repeat(1000), "ab".to_string()]);
         assert!(aprox(
-            MEDIDOR.coluna(&enorme, FormatKey::Default),
+            largura_coluna(&enorme, FormatKey::Default)?,
             WIDTH_MAX
         ));
 
-        // 46.15 × 9/6.8 + margem = 65.
+        // 46.15 × 9/6.8 + margem = 64.08 -> 65.
         let chave = Series::new("Chave".into(), [CHAVE_44]);
-        assert!(aprox(MEDIDOR.coluna(&chave, FormatKey::Default), 65.0));
+        assert!(aprox(largura_coluna(&chave, FormatKey::Default)?, 65.0));
 
         let datas =
             Series::new("Data da Emissão".into(), [19_000i32, 19_001]).cast(&DataType::Date)?;
         let data_hora = Series::new("Data da Entrada".into(), [1_700_000_000_000i64])
             .cast(&DataType::Datetime(TimeUnit::Milliseconds, None))?;
-        assert!(aprox(MEDIDOR.coluna(&datas, FormatKey::Date), 17.0));
-        assert!(aprox(MEDIDOR.coluna(&data_hora, FormatKey::Date), 29.0));
+        assert!(aprox(largura_coluna(&datas, FormatKey::Date)?, 17.0));
+        assert!(aprox(largura_coluna(&data_hora, FormatKey::Date)?, 29.0));
 
         let curta = Series::new("Natureza".into(), ["Soma", "Saldo"]);
         let longa = Series::new("Natureza".into(), ["Soma", ROTULO]);
-        let l_curta = MEDIDOR.coluna(&curta, FormatKey::Default);
-        let l_longa = MEDIDOR.coluna(&longa, FormatKey::Default);
+        let l_curta = largura_coluna(&curta, FormatKey::Default)?;
+        let l_longa = largura_coluna(&longa, FormatKey::Default)?;
         assert!(l_longa > l_curta);
-        assert!(l_longa >= MEDIDOR.texto(ROTULO) * FONT_SIZE / FONTE_PADRAO);
+        assert!(l_longa >= largura_texto(ROTULO) * FONT_SIZE / FONTE_PADRAO);
 
         let pequenos = Series::new("Valor".into(), [1.0, 2.0]);
         let grandes = Series::new("Valor".into(), [1.0, 123_456_789.0]);
-        let l_pequenos = MEDIDOR.coluna(&pequenos, FormatKey::Value);
-        let l_grandes = MEDIDOR.coluna(&grandes, FormatKey::Value);
+        let l_pequenos = largura_coluna(&pequenos, FormatKey::Value)?;
+        let l_grandes = largura_coluna(&grandes, FormatKey::Value)?;
         assert!(l_grandes > l_pequenos);
 
         // O cabeçalho nunca fica abaixo da sua palavra mais larga.
         let palavra = "Palavra_Muito_Longa_Do_Cabecalho";
         let serie = Series::new(palavra.into(), [None::<&str>]);
-        assert!(MEDIDOR.coluna(&serie, FormatKey::Default) > palavra.len() as f64);
+        assert!(largura_coluna(&serie, FormatKey::Default)? > palavra.len() as f64);
         Ok(())
     }
 
@@ -824,7 +911,7 @@ mod tests_medidor {
     fn auto_fit_e_a_unica_fonte_de_largura() -> JoinResult<()> {
         assert!(
             !include_str!("excel_writer.rs").contains("set_column_width"),
-            "excel_writer.rs voltou a definir largura; ela é exclusiva de Medidor::auto_fit."
+            "excel_writer.rs voltou a definir largura; ela é exclusiva de auto_fit."
         );
 
         const ABA: &str = "EFD (original)";
@@ -833,7 +920,7 @@ mod tests_medidor {
             [19_000i32, 19_001],
         )
         .cast(&DataType::Date)?;
-        assert!(MEDIDOR.coluna(&serie, FormatKey::Date) > 14.0);
+        assert!(largura_coluna(&serie, FormatKey::Date)? > 14.0);
         let df = DataFrame::new(2, vec![serie.into()])?;
         for modo in [
             ExcelMemoryMode::ConstantMemory,
@@ -860,7 +947,8 @@ mod tests_medidor {
             .collect();
         let excesso = DataFrame::new(1, colunas)?;
         let mut worksheet = Worksheet::new();
-        assert!(MEDIDOR.auto_fit(&excesso, &mut worksheet, &[]).is_err());
+        assert!(auto_fit(&excesso, &mut worksheet, &[]).is_err());
+        assert!(populate_worksheet_data(&mut worksheet, &excesso, ABA).is_err());
         Ok(())
     }
 }
