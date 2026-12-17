@@ -1,13 +1,12 @@
-mod all_data;
 mod analise_do_periodo_de_apuracao;
 mod args;
+mod chave;
 mod columns;
 mod consolidacao_da_natureza;
 mod descricoes;
 mod error;
 mod excel;
 mod filtros;
-mod format;
 mod glosar_base_de_calculo;
 mod munkres;
 mod polars_assignments;
@@ -15,20 +14,15 @@ mod rateio_dos_creditos;
 mod regime_fiscal;
 mod traits;
 
-/// A module that exports the `PolarsExcelWriter` struct which provides an Excel
-/// Xlsx serializer that works with Polars dataframes and which can also
-/// interact with the [`rust_xlsxwriter`] writing engine that it wraps.
-mod excel_writer;
-
 use crate::descricoes::descricao_do_cst;
 
 pub use self::{
-    all_data::*,
     analise_do_periodo_de_apuracao::{
         PERIODO_DE_APURACAO_FINAL, PERIODO_DE_APURACAO_INICIAL,
         adicionar_coluna_periodo_de_apuracao_inicial_e_final,
     },
     args::*,
+    chave::Chave,
     columns::{
         MyColumn,
         Side::{self, Left, Middle, Right},
@@ -41,9 +35,7 @@ pub use self::{
     },
     error::{JoinError, JoinResult},
     excel::*,
-    excel_writer::PolarsExcelWriter,
     filtros::*,
-    format::*,
     glosar_base_de_calculo::glosar_bc,
     munkres::{munkres_assignments, try_convert},
     polars_assignments::get_dataframe_after_assignments,
