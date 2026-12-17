@@ -61,13 +61,13 @@ pub struct Arguments {
     /// The first file with CSV format.
     ///
     /// Left side in DataFrame
-    #[arg(short('1'), long, required = true)]
+    #[arg(short('1'), long, required_unless_present = "exemplos")]
     pub file1: Option<PathBuf>,
 
     /// The second file with CSV format.
     ///
     /// Right side in DataFrame
-    #[arg(short('2'), long, required = true)]
+    #[arg(short('2'), long, required_unless_present = "exemplos")]
     pub file2: Option<PathBuf>,
 
     /// Enter the delimiter for the first input csv file.
@@ -145,6 +145,11 @@ pub struct Arguments {
     #[arg(short('r'), long, required = false)]
     pub remove_null_columns: Option<bool>,
 
+    /// Show typical and complete usage examples (dados fictícios).
+    #[arg(short('X'), long, action = clap::ArgAction::SetTrue)]
+    #[serde(skip)]
+    pub exemplos: bool,
+
     /// Print additional information in the terminal
     #[arg(short('v'), long, required = false)]
     verbose: Option<bool>,
@@ -169,6 +174,7 @@ impl default::Default for Arguments {
             print_parquet: Some(false),
             remove_null_columns: Some(true),
             verbose: Some(true),
+            exemplos: false,
         }
     }
 }
@@ -178,13 +184,56 @@ impl Arguments {
     pub fn build() -> JoinResult<Self> {
         let app: Command = Arguments::command();
         let app_name: &str = app.get_name();
-
-        let args: Arguments = Arguments::parse()
+        let args: Arguments = Arguments::parse();
+        if args.exemplos {
+            args.print_exemplos();
+            crate::quit();
+        }
+        let args: Arguments = args
             .get_config_file(app_name)?
             .set_config_file(app_name)?
             .print_config_file(app_name)?;
-
         Ok(args)
+    }
+
+    /// Imprime exemplos típicos e completos de uso (dados fictícios).
+    fn print_exemplos(&self) {
+        let version = env!("CARGO_PKG_VERSION");
+        println!(
+            r#"join_with_assignments v{version} — cruzamento EFD Contribuições x Documentos Fiscais (NF-e/CT-e)
+Claudio F S Rodrigues <claudiofsrodrigues@gmail.com>
+
+EXEMPLOS TÍPICOS E COMPLETOS DE USO (dados fictícios)
+
+1) Cruzamento padrão (EFD à esquerda, Docs Fiscais à direita):
+   join_with_assignments -1 efd.csv -2 docs.csv -c true -p true -r true -s 202401 -f 202603
+
+2) Delimitadores de entrada/saída (-a, -b, -d):
+   join_with_assignments -1 efd.csv -2 docs.csv -a '|' -b ';' -d ';' -c true
+
+3) Filtros de operação:
+   # Reter apenas operações de crédito (CST 50 a 66):
+   join_with_assignments -1 efd.csv -2 docs.csv -o true -c true
+   # Excluir operações de saída dos arquivos finais:
+   join_with_assignments -1 efd.csv -2 docs.csv -e true -c true
+
+4) Período de apuração (-s / -f, formato yyyymm):
+   join_with_assignments -1 efd.csv -2 docs.csv -s 202401 -f 202612 -c true -p true
+
+5) Excel e modo de memória (-m: constant | low | memory):
+   join_with_assignments -1 efd.csv -2 docs.csv -m memory
+   join_with_assignments -1 efd.csv -2 docs.csv -m constant
+
+6) Saídas geradas:
+   # df_itens_de_docs_fiscais_result, df_consolidacao_natureza_da_bcalc(_result)
+   # em CSV/Parquet/XLSX; o XLSX traz as abas Itens, EFD (original) e EFD (após auditoria).
+   join_with_assignments -1 efd.csv -2 docs.csv -c true -p true -r true -o true
+
+7) Integração com read-xml (gerar os docs fiscais a partir dos XMLs):
+   read-xml -catrb --collapse-spaces
+   join_with_assignments -1 'Info do Contribuinte EFD Contribuicoes.csv' -2 'Info da Receita sobre o Contribuinte.csv' -c true -p true
+"#
+        );
     }
 
     /// Get configuration file.
@@ -257,6 +306,7 @@ mod tests {
             print_parquet: Some(false),
             remove_null_columns: Some(true),
             verbose: Some(true),
+            exemplos: false,
         };
 
         let config_file: Arguments = Arguments {
@@ -276,6 +326,7 @@ mod tests {
             print_parquet: Some(false),
             remove_null_columns: Some(true),
             verbose: Some(true),
+            exemplos: false,
         };
 
         let mut args1 = Arguments::default();
@@ -295,5 +346,22 @@ mod tests {
         assert_eq!(args1, args2);
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests_exemplos {
+    use super::*;
+
+    #[test]
+    fn exemplos_dispensa_arquivos_obrigatorios() {
+        let args = Arguments::try_parse_from(["join_with_assignments", "-X"])
+            .expect("-X deve ser aceito sem arquivos");
+        assert!(args.exemplos);
+        assert!(args.file1.is_none());
+        assert!(
+            Arguments::try_parse_from(["join_with_assignments"]).is_err(),
+            "sem -X, file1/file2 são obrigatórios"
+        );
     }
 }
