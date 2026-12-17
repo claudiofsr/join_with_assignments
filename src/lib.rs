@@ -1,13 +1,17 @@
 mod analise_do_periodo_de_apuracao;
 mod args;
 mod chave;
+mod cnpj;
 mod columns;
 mod consolidacao_da_natureza;
+mod cpf;
 mod descricoes;
+mod dv;
 mod error;
 mod excel;
 mod filtros;
 mod glosar_base_de_calculo;
+mod modelo;
 mod munkres;
 mod polars_assignments;
 mod rateio_dos_creditos;
@@ -22,13 +26,15 @@ pub use self::{
         adicionar_coluna_periodo_de_apuracao_inicial_e_final,
     },
     args::*,
-    chave::Chave,
+    chave::*,
+    cnpj::*,
     columns::{
         MyColumn,
         Side::{self, Left, Middle, Right},
         coluna,
     },
     consolidacao_da_natureza::obter_consolidacao_nat,
+    cpf::*,
     descricoes::{
         descricao_da_natureza_da_bc_dos_creditos, descricao_da_origem, descricao_do_mes,
         descricao_do_tipo_de_credito, descricao_do_tipo_de_operacao,
@@ -37,6 +43,7 @@ pub use self::{
     excel::*,
     filtros::*,
     glosar_base_de_calculo::glosar_bc,
+    modelo::*,
     munkres::{munkres_assignments, try_convert},
     polars_assignments::get_dataframe_after_assignments,
     rateio_dos_creditos::RateioDosCreditos,
@@ -1056,28 +1063,19 @@ fn leading_zeros(series: Series, fill: usize) -> PolarsResult<Option<Series>> {
     Ok(Some(new_series))
 }
 
-/// Creates an expression to retain only digits from a specified column.
+/// Normaliza a chave de acesso preservando o CNPJ alfanumérico (IN RFB nº 2.229/2024).
 ///
-/// This function generates a Polars expression that replaces all non-digit characters
-/// in the target column with an empty string, effectively retaining only numeric characters.
-/// The resulting column will keep its original name.
-///
-/// Arguments:
-/// * `column_name`: The name of the column to process.
-///
-/// Returns:
-/// A Polars expression that, when applied, will clean the specified column.
-pub fn retain_only_digits(column_name: &str) -> Expr {
-    // Regex expression to remove non-numeric characters
-    // [^0-9] will match any character that is not a digit (0-9)
-    // \D means "match any character that is NOT a digit".
-    let pattern: Expr = lit(r"\D"); // Regex to match non-numeric characters
-
+/// Remove apenas separadores (espaços, pontos, traços, barras, aspas e apóstrofos) e
+/// converte para caixa alta, mantendo dígitos e letras `[0-9A-Z]`. Ao contrário de
+/// remover todos os não dígitos, preserva as letras do CNPJ alfanumérico e evita que
+/// lixo como "abc123" vire "123" e case falsamente com uma chave real.
+pub fn normalizar_chave(column_name: &str) -> Expr {
     col(column_name)
         .str()
-        .replace_all(pattern, lit(""), false)
-        //.name().keep() // Keep the original column name
-        .alias(column_name) // Use alias to explicitly keep the original column name
+        .replace_all(lit(r#"[.\-/\s'"]"#), lit(""), false)
+        .str()
+        .to_uppercase()
+        .alias(column_name)
 }
 
 pub fn quit() {
@@ -1501,54 +1499,6 @@ mod tests_replace_values_with_null {
 
         Ok(())
     }
-
-    #[test]
-    /// Run tests with:
-    /// `cargo test -- --show-output test_retain_only_digits`
-    fn test_retain_only_digits() -> PolarsResult<()> {
-        let df: DataFrame = df!(
-            "text_col"  => &[
-                Some("abc123def456"),
-                Some("789xyz0"),
-                Some(""),   // empty_string ""
-                None,       // with null
-                Some("0"),
-                Some("  "), // empty_string "  "
-                None,       // with null
-                Some("!@#"),
-                Some("123"),
-                Some("abc")
-            ],
-        )?;
-
-        println!("df: {df}");
-
-        let cleaned_df = df
-            .lazy()
-            .with_column(retain_only_digits("text_col"))
-            .collect()?;
-
-        let expected_df: DataFrame = df!(
-            "text_col"  => &[
-                Some("123456"), // abc123def456
-                Some("7890"),   // 789xyz0
-                Some(""),       // empty_string ""
-                None,           // with null
-                Some("0"),      // 0
-                Some(""),       // empty_string "  "
-                None,           // with null
-                Some(""),       // !@#
-                Some("123"),    // 123
-                Some("")        // abc
-            ],
-        )?;
-
-        println!("expected_df: {expected_df}");
-
-        assert_eq!(cleaned_df, expected_df);
-
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -1890,6 +1840,40 @@ mod tests_formatar_para_saida {
         assert_eq!(itens.column(cst)?.dtype(), &DataType::String);
         assert_eq!(consolidacao.column(cst)?.dtype(), &DataType::Int64);
 
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests_normalizar_chave {
+    use super::*;
+
+    #[test]
+    fn preserva_cnpj_alfanumerico_e_normaliza_separadores() -> PolarsResult<()> {
+        let df: DataFrame = df!(
+            "chave" => &[
+                Some("35260712abc345000190550010000000011000000019"),
+                Some("12.34-56"),
+                Some("ab12"),
+                Some("abc123"),
+                Some(""),
+                None,
+                Some("  "),
+            ],
+        )?;
+        let cleaned = df.lazy().with_column(normalizar_chave("chave")).collect()?;
+        let expected: DataFrame = df!(
+            "chave" => &[
+                Some("35260712ABC345000190550010000000011000000019"),
+                Some("123456"),
+                Some("AB12"),
+                Some("ABC123"),
+                Some(""),
+                None,
+                Some(""),
+            ],
+        )?;
+        assert_eq!(cleaned, expected);
         Ok(())
     }
 }

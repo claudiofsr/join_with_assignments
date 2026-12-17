@@ -4,6 +4,8 @@ use polars::prelude::PolarsError;
 use std::{io, path::PathBuf};
 use thiserror::Error;
 
+use crate::chave::DVError;
+
 /**
 Result type to simplify function signatures.
 
@@ -108,6 +110,18 @@ pub enum JoinError {
         "Mapping error: The column '{name}' is present in the DataFrame but was not defined in MyColumn."
     )]
     UnmappedColumn { name: String },
+
+    #[error("Chave de acesso inválida: {0}")]
+    InvalidKey(#[from] DVError),
+
+    #[error("Modelo de documento fiscal inválido: {0}")]
+    InvalidModel(String),
+
+    #[error("CNPJ inválido: {0}")]
+    InvalidCnpj(String),
+
+    #[error("CPF inválido: {0}")]
+    InvalidCpf(String),
 
     // A catch-all for other, less specific errors not covered by specific variants.
     // Uses a String to describe the error. Consider using this sparingly.

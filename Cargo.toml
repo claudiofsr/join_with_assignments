@@ -107,8 +107,9 @@ features = [
     "zlib",
 ]
 
-[dev-dependencies]
 # Dependencies ONLY needed for testing
+[dev-dependencies]
+serde_json = "1.0"
 tempfile = "3.27"
 
 # Package release:

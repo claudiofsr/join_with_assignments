@@ -35,8 +35,6 @@ pub enum ColumnFormat {
     Text,
     Number { casas: u32, milhar: bool },
     Date,
-    Time,
-    DateTime,
 }
 
 impl ColumnFormat {

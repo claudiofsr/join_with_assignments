@@ -5,7 +5,7 @@ use crate::{
     Side::{self, Left, Middle, Right},
     args::Arguments,
     coluna, formatar_ncm_expr, get_lazyframe_from_csv, get_opt_vectuples, get_option_assignments,
-    get_output_as_uint64, retain_only_digits,
+    get_output_as_uint64, normalizar_chave,
 };
 
 /// Use Polars to get dataframe after Munkres assignments
@@ -57,7 +57,7 @@ fn formatar_lazyframe(lazyframe: LazyFrame, side: Side) -> JoinResult<LazyFrame>
 
     let lazyframe: LazyFrame = lazyframe
         .with_column(col(count_lines).cast(DataType::UInt64))
-        .with_column(retain_only_digits(chave))
+        .with_column(normalizar_chave(chave))
         .with_column(formatar_ncm_expr(ncm))
         .round_float_columns(2);
 
@@ -1027,7 +1027,7 @@ mod tests_formatar_lazyframe {
                 resultado.column("Valor Teste")?.f64()?.iter().collect();
 
             assert_eq!(linhas, vec![Some(0), Some(1)], "{side:?}");
-            assert_eq!(chaves, vec![Some("123456"), Some("12")], "{side:?}");
+            assert_eq!(chaves, vec![Some("123456"), Some("AB12")], "{side:?}");
             assert_eq!(
                 ncms,
                 vec![Some("1234.56.78"), Some("0123.45.67")],
@@ -1036,6 +1036,35 @@ mod tests_formatar_lazyframe {
             assert_eq!(valores, vec![Some(1.23), Some(2.35)], "{side:?}");
         }
 
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests_chave_alfanumerica {
+    use super::*;
+
+    #[test]
+    fn formatar_lazyframe_preserva_chave_alfanumerica_em_ambos_os_lados() -> JoinResult<()> {
+        const LIMPA: &str = "35260712ABC345000190550010000000011000000019";
+        let suja = LIMPA.to_ascii_lowercase();
+        let mut normalizadas = Vec::new();
+        for side in [Left, Right] {
+            let count_lines = coluna(side, "count_lines");
+            let chave = coluna(side, "chave");
+            let ncm = coluna(side, "ncm");
+            let dataframe: DataFrame = df![
+                count_lines => [0u32],
+                chave => [suja.as_str()],
+                ncm => ["12345678"],
+            ]?;
+            let resultado = formatar_lazyframe(dataframe.lazy(), side)?.collect()?;
+            normalizadas.push(resultado.column(chave)?.str()?.get(0).map(str::to_owned));
+        }
+        assert_eq!(
+            normalizadas,
+            vec![Some(LIMPA.to_string()), Some(LIMPA.to_string())]
+        );
         Ok(())
     }
 }
