@@ -68,7 +68,11 @@ construções. Exceções: src/structures e src/sped_file.
 
 Sao geradas tres abas: "Itens de Docs Fiscais", "EFD (original)" e "EFD (após auditoria)". 
 Nas abas "EFD (original)" e "EFD (após auditoria)" ocorre agregação de valores. 
-Minha proposta de rateio segue: 1. A soma dos itens "Valor da Base de Cálculo das Contribuições" (aba Itens de Docs Fiscais) é copiado para a coluna "Crédito vinculado à Receita Bruta Total". 2. Os valores em "Crédito vinculado à Receita Bruta Total" sao rateado em duas colunas: "Crédito vinculado à Receita Bruta Não Cumulativa" e "Crédito vinculado à Receita Bruta Cumulativa (Valores Excluídos)". 3. Os valores de "Crédito vinculado à Receita Bruta Não Cumulativa" é copiado para a coluna "Valor da Base de Cálculo das Contribuições". 4. Os valores da coluna "Valor da Base de Cálculo das Contribuições" são rateados em 3 colunas (a depender do CST): "Crédito vinculado à Receita Bruta Não Cumulativa: Tributada" e "Crédito vinculado à Receita Bruta Não Cumulativa: Não Tributada" e "Crédito vinculado à Receita Bruta Não Cumulativa: de Exportação". 
+Regras de rateio: 
+1. A soma dos itens "Valor da Base de Cálculo das Contribuições" (aba Itens de Docs Fiscais) é copiado para a coluna "Crédito vinculado à Receita Bruta Total". 
+2. Os valores em "Crédito vinculado à Receita Bruta Total" sao rateado em duas colunas: "Crédito vinculado à Receita Bruta Não Cumulativa" e "Crédito vinculado à Receita Bruta Cumulativa (Valores Excluídos)". 
+3. Os valores de "Crédito vinculado à Receita Bruta Não Cumulativa" é copiado para a coluna "Valor da Base de Cálculo das Contribuições". 
+4. Os valores da coluna "Valor da Base de Cálculo das Contribuições" são rateados em 3 colunas (a depender do CST): "Crédito vinculado à Receita Bruta Não Cumulativa: Tributada" e "Crédito vinculado à Receita Bruta Não Cumulativa: Não Tributada" e "Crédito vinculado à Receita Bruta Não Cumulativa: de Exportação". 
 
 ## 11. Execução Direta de Alterações via fixnn.py (nn: 01, 02, 03, ...)
 Ao executar `./fix01.py` (02, 03, em diante) em `~/Documents/Rust/projects/join_with_assignments`,
