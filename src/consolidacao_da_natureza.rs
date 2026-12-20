@@ -1821,3 +1821,9 @@ mod tests_formatar_valores {
 #[cfg(test)]
 #[path = "tests/base_liquida_das_linhas_de_credito.rs"]
 mod tests_base_liquida_das_linhas_de_credito;
+
+/// Run tests with:
+/// cargo test -- --show-output tests_devolucao_de_vendas
+#[cfg(test)]
+#[path = "tests/devolucao_de_vendas.rs"]
+mod tests_devolucao_de_vendas;

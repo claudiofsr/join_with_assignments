@@ -1,27 +1,41 @@
 # join_with_assignments
 
-This program pairs/aligns two files in CSV format with [Polars](https://www.pola.rs).
+Este programa alinha (pareia) dois arquivos CSV com o Polars: de um lado a escrituração da
+EFD Contribuições e, de outro, os documentos fiscais (NF-e/CT-e). O objetivo é descobrir
+qual item de um arquivo corresponde a qual item do outro, mesmo quando os valores não
+batem exatamente.
 
-The Kuhn-Munkres algorithm ([Munkres Assignments](https://crates.io/crates/pathfinding)) is used to solve the assignment problem.
+**O problema do pareamento.** Para uma mesma chave de documento, cada lado pode ter vários
+itens. Precisamos ligar cada item da EFD ao item mais parecido do documento fiscal, de modo
+que a soma das diferenças seja a menor possível. Esse é o clássico problema de atribuição
+(assignment problem), resolvido aqui pelo algoritmo de Kuhn-Munkres (algoritmo húngaro),
+que encontra o pareamento de custo mínimo.
 
-Groupby is obtained after the following procedures:
+**Por que agrupar antes de parear.** O pareamento é feito por documento, não sobre o arquivo
+inteiro. Por isso, primeiro agrupamos as linhas pela chave de agregação e reunimos, em
+listas, os números das linhas e os valores dos itens de cada lado:
 
-    let lf_groupby: LazyFrame = lazyframe
-    .group_by([col(my_table.side_a.column_aggregation)])
+```rust
+let lf_groupby: LazyFrame = lazyframe
+    .group_by([col(my_table.side_a.column_aggregation)]) // a chave (ex.: chave do documento)
     .agg([
-        col(my_table.side_a.column_count_lines),
-        col(my_table.side_a.column_item_values),
+        col(my_table.side_a.column_count_lines), // lista: nº das linhas daquele documento
+        col(my_table.side_a.column_item_values), // lista: valores dos itens daquele documento
     ]);
-
-And the values ​​are aggregated with Munkres Assignments.
-
-To see the minimal Munkres Assignments from two sets of numbers, run the [test](https://github.com/claudiofsr/join_with_assignments/blob/master/src/munkres.rs):
-
 ```
+
+Lendo o trecho: o group_by junta todas as linhas que compartilham a mesma chave; o agg, em
+vez de somar, mantém cada coluna como uma lista por grupo. Assim, cada linha do resultado
+representa um documento e carrega duas listas — os números das linhas e os valores dos
+itens. É exatamente esse par de listas (EFD x documento fiscal) que o Kuhn-Munkres recebe
+para calcular o pareamento ótimo.
+
+**Ver o algoritmo em ação.** Para acompanhar o pareamento de custo mínimo entre dois
+conjuntos de números, execute o teste com saída didática:
+
+```bash
 git clone https://github.com/claudiofsr/join_with_assignments.git
-
 cd join_with_assignments
-
 cargo test -- --show-output munkres_assignments_example
 ```
 
@@ -89,3 +103,26 @@ cargo test -- --nocapture tests_ratear_creditos
 --show-output exibe ao final a saída dos testes aprovados; --nocapture transmite ao vivo. Os testes de src/tests/ são guardas silenciosos (apenas asserções); as tabelas didáticas de DataFrames vêm de tests_ratear_creditos.
 
 **Onde está no código:** etapa 3 e base_liquida_do_credito em consolidacao_da_natureza.rs (ratear_bc_dos_creditos_conforme_receita_segregada); o rateador em rateio_dos_creditos.rs (RateioDosCreditos).
+
+## Devoluções de vendas (natureza 12): CST 50, sem rateio
+
+O crédito sobre devolução de venda não é um custo comum a ratear: ele reverte o débito de
+uma venda específica que foi tributada. Por isso a legislação o vincula exclusivamente à
+receita tributada no mercado interno.
+
+**Base legal:** art. 3º, VIII, das Leis nº 10.637/2002 e nº 10.833/2003 e art. 192 da
+IN RFB nº 2.121/2022: só compõe a base do crédito o valor dos bens recebidos em devolução
+cuja receita de venda tenha integrado a base de cálculo não cumulativa. Vendas sem
+incidência, isentas, com alíquota zero ou de exportação não geraram débito; logo, sua
+devolução não gera crédito.
+
+**Consequências práticas:**
+- O crédito legítimo de devolução é escriturado sob CST 50 (vinculado exclusivamente à
+  receita tributada no mercado interno), nunca sob CST de rateio (53 a 56).
+- Não se aplica o fator cumulativo nem o rateio por subgrupo: a alocação é direta e integral.
+- A fruição é somente por desconto/dedução de débitos próprios; não cabe ressarcimento em
+  dinheiro nem compensação via PER/DCOMP (art. 49 da IN RFB nº 2.055/2021).
+
+**No programa:** a aba EFD (original) preserva o CST e o código declarados; a aba
+EFD (após auditoria) reclassifica a natureza 12 para CST 50 e código 101. O teste
+tests_devolucao_de_vendas guarda esse comportamento.
