@@ -398,14 +398,27 @@ fn ratear_bc_dos_creditos_conforme_receita_segregada(
     lazyframe: LazyFrame,
 ) -> JoinResult<LazyFrame> {
     let rateador = RateioDosCreditos::new();
-
     // Aplica o lote unificado de expressões gerado pela struct
     let lazyframe: LazyFrame = lazyframe
         .with_columns(rateador.gerar_colunas_rateio()?)
+        // Etapa 3 do rateio: nas linhas de crédito, a base líquida (parcela não
+        // cumulativa) passa a ser o Valor da Base de Cálculo; a base declarada
+        // permanece em ReceitaBrutaTotal.
+        .with_column(base_liquida_das_linhas_de_credito()?)
         .collect()? // Executar procedimento para reduzir tamanho do dataframe
         .lazy();
-
     Ok(lazyframe)
+}
+
+/// Etapa 3: ```Valor da Base de Cálculo``` das linhas de crédito rateadas (CST 50 a 66
+/// com receita não nula) recebe a parcela não cumulativa. Sem receita, o rateio não
+/// se aplica e o valor declarado é preservado.
+fn base_liquida_das_linhas_de_credito() -> JoinResult<Expr> {
+    let [valor_bc, ..] = COLUNAS_DE_VALOR;
+    Ok(when(cst_50_a_66()?.and(receita_nao_nula()))
+        .then(base_liquida_do_credito())
+        .otherwise(col(valor_bc))
+        .alias(valor_bc))
 }
 
 /// Representa a relação percentual entre o valor de uma coluna e o total do período.
@@ -669,10 +682,10 @@ fn adicionar_valores_trimestrais(
 ///
 /// Custos, despesas e encargos vinculados à receita sujeita ao regime cumulativo não geram crédito:
 /// o crédito é apurado somente sobre os vinculados à receita não cumulativa (art. 3º, §§ 7º e 8º, das
-/// Leis nº 10.637/2002 e nº 10.833/2003). Nas linhas de soma, `Valor da Base de Cálculo` é, portanto,
-/// a `Receita Bruta Não Cumulativa` (Tributada + Não Tributada + Exportação); a parcela excluída fica em
-/// `Receita Bruta Cumulativa` e a base declarada em `Receita Bruta Total` (Total = líquida + excluída).
-/// As linhas de origem (itens e naturezas 01 a 18) mantêm o valor declarado na EFD.
+/// Leis nº 10.637/2002 e nº 10.833/2003). Nas linhas de crédito e de soma, ```Valor da Base de Cálculo```
+/// é, portanto, a ```Receita Bruta Não Cumulativa``` (Tributada + Não Tributada + Exportação); a parcela
+/// excluída fica em ```Receita Bruta Cumulativa``` e a base declarada em ```Receita Bruta Total```
+/// (Total = líquida + excluída). Os itens da aba de Docs Fiscais mantêm o valor declarado na EFD.
 fn base_liquida_do_credito() -> Expr {
     let [valor_bc, _, _, _, nao_cumulativa, ..] = COLUNAS_DE_VALOR;
     col(nao_cumulativa).alias(valor_bc)
@@ -1802,3 +1815,9 @@ mod tests_formatar_valores {
         Ok(())
     }
 }
+
+/// Run tests with:
+/// cargo test -- --show-output tests_base_liquida_das_linhas_de_credito
+#[cfg(test)]
+#[path = "tests/base_liquida_das_linhas_de_credito.rs"]
+mod tests_base_liquida_das_linhas_de_credito;
