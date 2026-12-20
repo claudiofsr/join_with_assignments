@@ -106,23 +106,42 @@ cargo test -- --nocapture tests_ratear_creditos
 
 ## Devoluções de vendas (natureza 12): CST 50, sem rateio
 
-O crédito sobre devolução de venda não é um custo comum a ratear: ele reverte o débito de
-uma venda específica que foi tributada. Por isso a legislação o vincula exclusivamente à
-receita tributada no mercado interno.
+O crédito de devolução não é um custo comum a ratear: ele reverte o débito de uma venda
+específica que foi tributada. Três consequências, todas amparadas na legislação:
 
-**Base legal:** art. 3º, VIII, das Leis nº 10.637/2002 e nº 10.833/2003 e art. 192 da
-IN RFB nº 2.121/2022: só compõe a base do crédito o valor dos bens recebidos em devolução
-cuja receita de venda tenha integrado a base de cálculo não cumulativa. Vendas sem
-incidência, isentas, com alíquota zero ou de exportação não geraram débito; logo, sua
-devolução não gera crédito.
+**1. Só gera crédito a devolução de venda cuja receita integrou a base tributada.**
+O art. 192 da IN RFB nº 2.121/2022 é literal: compõem a base do crédito "os valores dos
+bens recebidos em devolução no mês, cuja receita de venda tenha integrado a base de cálculo
+submetida ao regime de apuração não cumulativa do próprio mês ou de mês anterior"
+(art. 3º, VIII, das Leis nº 10.637/2002 e nº 10.833/2003). Vendas sob CST 04/06/07/08/09
+não integraram base tributada; logo, sua devolução não gera crédito. O crédito legítimo de
+devolução vincula-se exclusivamente à receita tributada no mercado interno = CST 50.
 
-**Consequências práticas:**
-- O crédito legítimo de devolução é escriturado sob CST 50 (vinculado exclusivamente à
-  receita tributada no mercado interno), nunca sob CST de rateio (53 a 56).
-- Não se aplica o fator cumulativo nem o rateio por subgrupo: a alocação é direta e integral.
-- A fruição é somente por desconto/dedução de débitos próprios; não cabe ressarcimento em
-  dinheiro nem compensação via PER/DCOMP (art. 49 da IN RFB nº 2.055/2021).
+**2. Sem rateio.** A devolução reverte um débito específico de uma venda tributada; não é
+custo comum a ratear. A RFB confirma que a devolução usa CST de crédito (família 50–56/60–67),
+nunca o CST da venda original; combinado com a condição do art. 192, o CST aplicável é o 50.
+Ratear (CST 53–56) deslocaria fração para receitas desoneradas/exportação e inflaria o saldo
+ressarcível — distorção que a auditoria corrige.
+
+**3. Fruição só por desconto/dedução.** Crédito vinculado à receita tributada (código 101)
+não é passível de ressarcimento nem de compensação via PER/DCOMP; serve apenas para deduzir
+débitos próprios (art. 49 da IN RFB nº 2.055/2021). O manual PER/DCOMP Web é explícito:
+"para o código 101, não é passível de ressarcimento/compensação todo e qualquer crédito
+vinculado à receita tributada no mercado interno"; créditos de uso somente em dedução/desconto
+"não devem ser informados no PER/DCOMP Web". É o que classificar_saldo implementa.
+
+**Exemplo.** Venda tributada de 1.000,00 (CST 01, 1,65% + 7,60%) devolvida no mês: crédito de
+16,50 (PIS) + 76,00 (COFINS), sob CST 50 / código 101, sem fator cumulativo e sem rateio por
+subgrupo. Se a venda original fosse de exportação (CST 08), não houve débito e a devolução
+não gera crédito.
 
 **No programa:** a aba EFD (original) preserva o CST e o código declarados; a aba
-EFD (após auditoria) reclassifica a natureza 12 para CST 50 e código 101. O teste
-tests_devolucao_de_vendas guarda esse comportamento.
+EFD (após auditoria) reclassifica a natureza 12 para CST 50 e código 101.
+
+**Testes que guardam o resultado:** tests_devolucao_de_vendas (original preservado × auditoria
+CST 50/101) e tests_classificar_saldo (fruição por desconto).
+
+```bash
+cargo test -- --show-output tests_devolucao_de_vendas
+cargo test -- --show-output tests_classificar_saldo
+```
