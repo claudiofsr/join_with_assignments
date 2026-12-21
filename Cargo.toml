@@ -11,12 +11,7 @@ The Kuhn-Munkres algorithm is used to solve the assignment problem.
 https://github.com/claudiofsr/join_with_assignments\
 """
 documentation = "https://github.com/claudiofsr/join_with_assignments"
-keywords = [
-    "CSV",
-    "polars",
-    "assignment problem",
-    "Kuhn-Munkres algorithm",
-]
+keywords = ["CSV", "polars", "assignment problem", "Kuhn-Munkres algorithm"]
 categories = ["command-line-utilities", "text-processing"]
 include = ["src/*.rs", "Cargo.toml", "LICENSE", "README.md"]
 license = "BSD-3-Clause"
@@ -25,7 +20,7 @@ readme = "README.md"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
-chrono = { version = "0.4", features = [ "serde" ] }
+chrono = { version = "0.4", features = ["serde"] }
 claudiofsr_lib = "0.20"
 colored = "3.1"
 confy = "2.0"
@@ -33,7 +28,7 @@ execution-time = "0.3"
 pathfinding = "4.17"
 rayon = "1.12"
 regex = "1.13"
-serde = { version = "1.0", features = [ "derive" ] }
+serde = { version = "1.0", features = ["derive"] }
 sysinfo = "0.40"
 tabled = { version = "0.22", features = ["ansi"] }
 thiserror = "2.0"
@@ -41,12 +36,7 @@ toml = "1.2"
 
 [dependencies.clap]
 version = "4.6"
-features = [
-    "derive",
-    "color",
-    "env",
-    "help",
-]
+features = ["derive", "color", "env", "help"]
 
 [dependencies.polars]
 version = "0.55.2"
@@ -56,39 +46,39 @@ version = "0.55.2"
 # git clone https://github.com/pola-rs/polars.git
 # path = "/home/claudio/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/polars-0.55.2"
 features = [
-    "abs",        # Convert all values to their absolute/positive value.
-    "concat_str", # Concat string data in linear time
+    "abs",               # Convert all values to their absolute/positive value.
+    "concat_str",        # Concat string data in linear time
     "csv",
     "dtype-array",
     "dtype-categorical",
-    "dtype-date",     # Convert a String column into a Date column.
-    "dtype-datetime", # Convert a String column into a Datetime column.
-    "dtype-decimal",  # Convert a String column into a Decimal column.
+    "dtype-date",        # Convert a String column into a Date column.
+    "dtype-datetime",    # Convert a String column into a Datetime column.
+    "dtype-decimal",     # Convert a String column into a Decimal column.
     "dtype-duration",
-    "dtype-i16",      # fix: "unsupported data type when reading CSV: i16 when reading CSV"
+    "dtype-i16",         # fix: "unsupported data type when reading CSV: i16 when reading CSV"
     "dtype-i128",
     "dtype-struct",
-    "extract_groups", # Extract all captures groups from a regex pattern as a struct
+    "extract_groups",    # Extract all captures groups from a regex pattern as a struct
     "find_many",
-    "is_in",        # Check for membership in Series
+    "is_in",             # Check for membership in Series
     "is_unique",
-    "lazy",         # Lazy API
+    "lazy",              # Lazy API
     "list_count",
-    "list_eval",    # Apply expressions over list elements
-    "list_gather",  # Take sublist by multiple indices
+    "list_eval",         # Apply expressions over list elements
+    "list_gather",       # Take sublist by multiple indices
     "list_drop_nulls",
     "list_sets",
-    "parquet",      # Read Apache Parquet format
-    "regex",        # Use regexes in column selection
-    "repeat_by",    # Repeat element in an Array N times, where N is given by another array.
-    "round_series", # Round underlying float types of Series
-    "streaming",    # Be able to process datasets that are larger than RAM.
+    "parquet",           # Read Apache Parquet format
+    "regex",             # Use regexes in column selection
+    "repeat_by",         # Repeat element in an Array N times, where N is given by another array.
+    "round_series",      # Round underlying float types of Series
+    "streaming",         # Be able to process datasets that are larger than RAM.
     "serde",
-    "serde-lazy",   # Support for serde serialization and deserialization.
-    "strings",      # Extra string utilities for Utf8Chunked
-    "string_pad",   # Pad the start of the string until it reaches the given length.
+    "serde-lazy",        # Support for serde serialization and deserialization.
+    "strings",           # Extra string utilities for Utf8Chunked
+    "string_pad",        # Pad the start of the string until it reaches the given length.
     "string_normalize",
-    "temporal",     # Automatically try to parse dates/datetimes and time.
+    "temporal",          # Automatically try to parse dates/datetimes and time.
     "timezones",
 ]
 
@@ -98,14 +88,7 @@ version = "0.106"
 # git = "https://github.com/jmcnamara/rust_xlsxwriter.git"
 # Cargo.toml, update polars version
 # path = "/home/claudio/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rust_xlsxwriter-0.97.1b"
-features = [
-    "constant_memory",
-    "chrono",
-    "polars",
-    "ryu",
-    "zmij",
-    "zlib",
-]
+features = ["constant_memory", "chrono", "polars", "ryu", "zmij", "zlib"]
 
 # Dependencies ONLY needed for testing
 [dev-dependencies]
@@ -121,14 +104,14 @@ tempfile = "3.27"
 
 [profile.release]
 # https://doc.rust-lang.org/cargo/reference/profiles.html
-debug = true            # Debug info at all.
-strip = "symbols"       # Strip symbols from a binary.
-opt-level = 3           # All optimizations.
-overflow-checks = true  # Panic will occur on overflow.
-lto = true              # Enable link time optimization.
-codegen-units = 1       # Use a single codegen for size optimization.
-panic = "abort"         # Remove traceback information.
-incremental = true      # Save information to disk, improving re-compile times.
+debug = true           # Debug info at all.
+strip = "symbols"      # Strip symbols from a binary.
+opt-level = 3          # All optimizations.
+overflow-checks = true # Panic will occur on overflow.
+lto = true             # Enable link time optimization.
+codegen-units = 1      # Use a single codegen for size optimization.
+panic = "abort"        # Remove traceback information.
+incremental = true     # Save information to disk, improving re-compile times.
 
 [profile.dev]
-opt-level = 1           # Use slightly better optimizations.
+opt-level = 1 # Use slightly better optimizations.
