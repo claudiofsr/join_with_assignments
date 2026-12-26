@@ -249,6 +249,11 @@ pub fn codigo_nat_01() -> PolarsResult<Expr> {
     coluna_em(coluna(Left, "natureza"), [1u32])
 }
 
+/// 07 - Armazenagem de Mercadoria e Frete na Operação de Venda
+pub(crate) fn codigo_nat_07() -> PolarsResult<Expr> {
+    coluna_em(coluna(Left, "natureza"), [7u32])
+}
+
 /// Revenda (natureza 01) rateada ou vinculada à receita não tributada: CSTs sem exportação,
 /// reclassificados na auditoria para o CST 50.
 pub const CST_DE_REVENDA_PARA_50: [u16; 2] = [51, 53];

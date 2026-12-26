@@ -148,13 +148,15 @@ pub fn base_legal_de_incidencia_monofasica(
         // Da mesma forma, os reagentes de diagnóstico que figuravam em 30.06 migraram para a posição 38.22.
         // O mapeamento abaixo garante a integridade histórica (pré-2022) e moderna (pós-2022) do direito fiscal.
 
+        // Códigos conforme o art. 452 da IN RFB nº 2.121/2022.
         // Antigos itens 3002.10.1, 3002.10.2 e 3002.10.3 (Antissoros e frações)
         30021010..=30021039
+        | 30021100            // Kits de diagnóstico da malária
         // Novas subposições correspondentes criadas após extinção de 3002.10 (NCM 2022)
         | 30021211..=30021239 // Imunoglobulinas e frações de sangue modificadas
         | 30021300            // Anticorpos monoclonais
-        | 30021411..=30021490 // Produtos imunológicos misturados
-        | 30021511..=30021590 // Produtos imunológicos não misturados
+        | 30021400..=30021490 // Produtos imunológicos misturados
+        | 30021500..=30021599 // Produtos imunológicos acondicionados para venda a retalho
         // Vacinas humanas: antigos itens 3002.20.1 e 3002.20.2, atual subposição 3002.41.
         // As veterinárias (3002.42) não constam do art. 1º: têm Alíquota Zero.
         | 30022010..=30022029
@@ -162,12 +164,15 @@ pub fn base_legal_de_incidencia_monofasica(
         // Outros itens específicos da posição 30.02
         | 30029020            // Toxinas
         | 30029092            // Culturas de microrganismos
+        | 30024910            // Toxinas (NCM 2022)
+        | 30024992            // Culturas de microrganismos (NCM 2022)
         // Itens específicos das posições 30.05 e 30.06
         | 30051010            // Pensos adesivos
         | 30063011..=30063029 // Preparações opacas e reagentes de diagnóstico
         | 30066000            // Preparações químicas anticoncepcionais
-        // Reagentes de diagnóstico migrados de 30.06 para a posição 38.22 na NCM atualizada
-        | 38221100..=38221990 => Some(
+        // Da posição 38.22 (NCM 2022), somente os códigos 3822.11.00 e 3822.19.40
+        | 38221100
+        | 38221940 => Some(
             "Incidência Monofásica - Lei nº 10.147/2000, Art. 1º, Inciso I, alínea 'a' (Medicamentos, Vacinas, Reagentes e Imunológicos específicos).",
         ),
 
@@ -183,9 +188,10 @@ pub fn base_legal_de_incidencia_monofasica(
             "Incidência Monofásica - Lei nº 10.147/2000, Art. 1º, Inciso I, alínea 'b' (Perfumaria e Cosméticos).",
         ),
 
-        // 3002.90.99, exceto os inoculantes agrícolas (Lei nº 10.925/2004, art. 1º, VI).
-        30029099 if !INOCULANTE.indica(descricao) => Some(
-            "Incidência Monofásica - Lei nº 10.147/2000, Art. 1º, Inciso I, alínea 'a' (Outros produtos biológicos do código 3002.90.99).",
+        // 3002.49.99, 3002.59.00 e 3002.90.00 (antigo 3002.90.99), exceto os inoculantes
+        // agrícolas, que têm Alíquota Zero (art. 605, VI, da IN RFB nº 2.121/2022).
+        30024999 | 30025900 | 30029000 | 30029099 if !INOCULANTE.indica(descricao) => Some(
+            "Incidência Monofásica - Lei nº 10.147/2000, Art. 1º, Inciso I, alínea 'a' (Outros produtos biológicos da posição 30.02).",
         ),
 
         // Sabonetes, Sabões de toucador e Escovas de dentes
@@ -666,8 +672,12 @@ mod tests_incidencia_monofasica {
 
         // Limite superior da nova posição de reagentes (NCM 3822.19.90)
         assert!(
-            base_legal_de_incidencia_monofasica(38221990, "").is_some(),
-            "FALHA: Limite superior de reagente migrado pós-2022 (38221990) deve ser enquadrado."
+            base_legal_de_incidencia_monofasica(38221940, "").is_some(),
+            "FALHA: 3822.19.40 consta do art. 452 da IN RFB nº 2.121/2022."
+        );
+        assert!(
+            base_legal_de_incidencia_monofasica(38221990, "").is_none(),
+            "FALHA: 3822.19.90 não consta do art. 452 da IN RFB nº 2.121/2022."
         );
 
         // Excesso de limite de reagentes migrados (NCM 3822.90.00) - Fora da lista de diagnósticos humanos
@@ -839,5 +849,21 @@ mod tests_ex_tarifario {
     fn bebidas_frias_citam_os_artigos_14_e_25() {
         let base = base_legal_de_incidencia_monofasica(22021000, "").unwrap_or_default();
         assert!(base.contains("Arts. 14 e 25"), "{base}");
+    }
+
+    #[test]
+    fn test_posicao_30_02_conforme_art_452_da_in_2121() {
+        let codigos = [
+            30021100, 30021400, 30021500, 30024910, 30024992, 30024999, 30025900, 30029000,
+        ];
+        for ncm in codigos {
+            let base = base_legal_de_incidencia_monofasica(ncm, "Produto farmacêutico");
+            assert!(base.is_some(), "NCM {ncm} consta do art. 452");
+        }
+
+        for ncm in [30024999, 30025900, 30029000] {
+            let base = base_legal_de_incidencia_monofasica(ncm, "Inoculante agrícola");
+            assert!(base.is_none(), "NCM {ncm}: inoculante tem Alíquota Zero");
+        }
     }
 }

@@ -5,11 +5,11 @@ use crate::{
     PERIODO_DE_APURACAO_FINAL, PERIODO_DE_APURACAO_INICIAL,
     Side::{Left, Middle, Right},
     ToLiteralListExpr, adicionar_coluna_periodo_de_apuracao_inicial_e_final,
-    aliquotas_reduzidas_lc_224, aquisicao_no_pais, cfop_de_entrada_em, codigo_nat_01, coluna,
-    configure_the_environment, contem, credito_sobre_bens_no_mercado_interno, cst_50_a_56,
-    data_do_documento, equal, expr_cfop_de_insumos, format_list_dates, get_cnpj_base_expr,
-    item_ou_conta_contem, operacao_de_importacao, operacoes_de_credito,
-    optante_do_simples_nacional_ou_mei, origem_nfe,
+    aliquotas_reduzidas_lc_224, aquisicao_no_pais, cfop_de_entrada_em, codigo_nat_01,
+    codigo_nat_07, coluna, configure_the_environment, contem,
+    credito_sobre_bens_no_mercado_interno, cst_50_a_56, data_do_documento, equal,
+    expr_cfop_de_insumos, format_list_dates, get_cnpj_base_expr, item_ou_conta_contem,
+    operacao_de_importacao, operacoes_de_credito, optante_do_simples_nacional_ou_mei, origem_nfe,
     regime_fiscal::*,
     revenda_com_credito_nao_tributado, unequal,
 };
@@ -28,6 +28,18 @@ const CONTRIBUINTE_E_VAREJISTA_DE_BEBIDAS_FRIAS: bool = false;
 
 /// Trecho do enquadramento que identifica as bebidas frias (art. 14 da Lei nº 13.097/2015).
 const BEBIDAS_FRIAS: &str = r"13\.097/2015, Arts\. 14";
+
+/// Situação 19, exceção da Súmula CARF nº 245: o contribuinte é produtor ou fabricante dos
+/// produtos da Lei nº 10.147/2000. Se `true`, o frete na revenda não é glosado.
+const CONTRIBUINTE_E_FABRICANTE_DE_PRODUTOS_DA_LEI_10147: bool = false;
+
+/// Situação 19, premissa a ser comprovada pelo auditor: **toda** a revenda do contribuinte é de
+/// produtos da Lei nº 10.147/2000. O frete não informa o NCM da carga; sem esta premissa,
+/// só é glosado o frete cuja própria linha identifica o produto.
+const TODA_A_REVENDA_E_DE_PRODUTOS_DA_LEI_10147: bool = false;
+
+/// Fundamento, na coluna de Incidência Monofásica, dos produtos da Lei nº 10.147/2000.
+const PRODUTOS_DA_LEI_10147: &str = r"10\.147/2000";
 
 /// Coluna auxiliar: NCM com alíquota zero (preenchida por `adicionar_coluna_de_aliquota_zero`).
 const ALIQUOTA_ZERO: &str = RegimesFiscais::AliquotaZero.get_column_name();
@@ -106,6 +118,7 @@ pub fn glosar_bc(dataframe: &DataFrame, args: &Arguments) -> JoinResult<DataFram
     let lazyframe: LazyFrame = analisar_situacao15(lazyframe)?;
     let lazyframe: LazyFrame = analisar_situacao16(lazyframe)?;
     let lazyframe: LazyFrame = analisar_situacao17(lazyframe)?;
+    let lazyframe: LazyFrame = analisar_situacao19(lazyframe)?;
     let lazyframe: LazyFrame = analisar_situacao18(lazyframe)?;
 
     Ok(lazyframe.format_values().collect()?.sort_by_columns(None)?)
@@ -1296,6 +1309,64 @@ fn analisar_situacao18(lazyframe: LazyFrame) -> JoinResult<LazyFrame> {
     )
 }
 
+/// **Situation 19:** Freight on the resale of products under Law nº 10.147/2000 (CARF 245).
+fn analisar_situacao19(lazyframe: LazyFrame) -> JoinResult<LazyFrame> {
+    glosar_frete_na_revenda(
+        lazyframe,
+        CONTRIBUINTE_E_FABRICANTE_DE_PRODUTOS_DA_LEI_10147,
+        TODA_A_REVENDA_E_DE_PRODUTOS_DA_LEI_10147,
+    )
+}
+
+/// Situação 19: natureza 07 (armazenagem e frete na venda), somente a parcela de frete.
+///
+/// A armazenagem não é alcançada pela Súmula, nem as transferências (Situação 08).
+fn glosar_frete_na_revenda(
+    lazyframe: LazyFrame,
+    fabricante: bool,
+    toda_revenda: bool,
+) -> JoinResult<LazyFrame> {
+    if fabricante {
+        return Ok(lazyframe);
+    }
+
+    let frete: Expr = item_ou_conta_contem(r"(?i)\bfretes?\b|transporte|\bCT-?e\b")
+        .fill_null(lit(false))
+        .or(contem(coluna(Right, "origem"), r"(?i)CTe").fill_null(lit(false)));
+    let armazenagem: Expr = item_ou_conta_contem(r"(?i)armazen").fill_null(lit(false));
+    let transferencia: Expr = equal(CNPJ_BASE_DO_REMETENTE, CNPJ_BASE_DO_DESTINATARIO);
+
+    let produto_identificado: Expr = col(INCIDENCIA_MONOFASICA)
+        .cast(DataType::String) // coluna inteiramente nula não tem tipo
+        .str()
+        .contains(lit(PRODUTOS_DA_LEI_10147), false)
+        .fill_null(lit(false));
+
+    let situacao_19: Expr = operacoes_de_credito()?
+        .and(cst_50_a_56()?)
+        .and(codigo_nat_07()?)
+        .and(frete)
+        .and(armazenagem.not())
+        .and(transferencia.fill_null(lit(false)).not())
+        .and(produto_identificado.or(lit(toda_revenda)));
+
+    registrar_glosa(
+        lazyframe,
+        19,
+        situacao_19,
+        [
+            lit("Frete na revenda de produtos sujeitos à tributação concentrada da"),
+            lit("Lei nº 10.147/2000: não gera crédito, pois a revenda desses bens está"),
+            lit("excluída do art. 3º, I, “b”, e, por consequência, do inciso IX"),
+            lit("(Lei nº 10.833/2003, arts. 3º, IX, e 15, II)."),
+            lit("Súmula CARF nº 245: ressalva-se a pessoa jurídica produtora ou fabricante"),
+            lit("desses produtos que os adquire para revenda de outra importadora,"),
+            lit("produtora ou fabricante dos mesmos produtos."),
+        ],
+        lit(0),
+    )
+}
+
 /// Helper function to update the 'glosar' message column and reset 'valor_bc' if a condition is met.
 fn aplicar_situacao(
     lazyframe: LazyFrame,
@@ -1392,3 +1463,9 @@ mod tests_glosar_safeguards;
 #[cfg(test)]
 #[path = "tests/situacoes_03_e_07.rs"]
 mod tests_situacoes_03_e_07;
+
+/// Run tests with:
+/// cargo test -- --show-output tests_situacao19
+#[cfg(test)]
+#[path = "tests/situacao19.rs"]
+mod tests_situacao19;

@@ -189,8 +189,6 @@ pub fn base_legal_de_aliquota_zero(codigo_ncm: u64, descricao: &str) -> Option<&
     let excecoes_peixe: &[u64] = &[
         3029000, // Código legado: Fígados, ovas e despojos de peixe fresco (0302.90.00)
         3029100, // SH 2022: Fígados, ovas e sêmen (0302.91.00)
-        3029200, // SH 2022: Barbatanas de tubarão (0302.92.00)
-        3029900, // SH 2022: Outros despojos de peixe fresco (0302.99.00)
     ];
 
     if excecoes_peixe.contains(&codigo_ncm) {
@@ -241,7 +239,7 @@ pub fn base_legal_de_aliquota_zero(codigo_ncm: u64, descricao: &str) -> Option<&
         // Base Legal: Lei nº 10.925/2004, Art. 1º, Inciso VI (NCM 3002.90.99 ou 3002.49.99).
         // Inciso VI - inoculantes agrícolas produzidos a partir de bactérias fixadoras de nitrogênio,
         // classificados no código 3002.90.99 da TIPI;
-        30024999 | 30029099 if INOCULANTE.indica(descricao) => lei_10925_art01_inciso06(),
+        30024999 | 30025900 | 30029000 | 30029099 if INOCULANTE.indica(descricao) => lei_10925_art01_inciso06(),
 
         // Vacinas de uso veterinário (Posição 30.02)
         // Base Legal: Lei nº 10.925/2004, Art. 1º, Inciso VII.
@@ -428,10 +426,11 @@ pub fn base_legal_de_aliquota_zero(codigo_ncm: u64, descricao: &str) -> Option<&
         // destinadas à elaboração de bebidas pelas pessoas jurídicas industriais...
         21069010 => lei_10865_art28_inciso07(descricao),
 
-        // Aeronaves (Posição 88.02; drones da posição 88.06 não constam do dispositivo)
+        // Aeronaves: 88.02 e 8806.10 (art. 71, I, da IN RFB nº 2.121/2022). Os demais drones
+        // da posição 88.06 não constam do dispositivo.
         // Base Legal: Lei nº 10.865/2004, Art. 28, Inciso IV.
         // Inciso VI - aeronaves, classificadas na posição 88.02 da NCM;
-        88020000..=88029999 => lei_10865_art28_inciso04(),
+        88020000..=88029999 | 88061000 => lei_10865_art28_inciso04(),
 
         // Partes para aerogeradores de energia eólica (NCM 8503.00.90 Ex 01)
         // Base Legal: Lei nº 13.097/2015, Art. 1º.
@@ -463,7 +462,7 @@ pub fn base_legal_de_aliquota_zero(codigo_ncm: u64, descricao: &str) -> Option<&
 
         // Equipamentos assistivos cujo texto legal exige mais que o NCM: art. 28, XXII a XXXV.
         84690039 | 84701000 | 84716052 | 84716053 | 84716090 | 84719014 | 84721000 | 85258019
-        | 90189099 | 90219019 | 90219091 | 90219099
+        | 90189099 | 90219019 | 90219091 | 90219099 | 84729099 | 85258919
             if equipamento_assistivo(codigo_ncm, descricao) =>
         {
             lei_12649_necessidades_especiais()
@@ -481,6 +480,7 @@ pub fn base_legal_de_aliquota_zero(codigo_ncm: u64, descricao: &str) -> Option<&
         | 90211000..=90211099
         | 90213000..=90213999
         | 90214000
+        | 90219013 // Oclusores interauriculares (art. 76, IX, da IN RFB nº 2.121/2022)
         | 90219082
         | 90219092 => lei_12649_necessidades_especiais(),
 
@@ -506,8 +506,8 @@ fn equipamento_assistivo(ncm: u64, descricao: &str) -> bool {
         84690039 => ex_01(),
         84701000 | 84719014 => SINTETIZADOR_DE_VOZ.indica(descricao) || ex_01(),
         84716052 | 84716053 => ADAPTADO.indica(descricao),
-        84716090 | 84721000 => BRAILE.indica(descricao) || ex_01(),
-        85258019 => LUPA_ELETRONICA.indica(descricao) || ex_01(),
+        84716090 | 84721000 | 84729099 => BRAILE.indica(descricao) || ex_01(),
+        85258019 | 85258919 => LUPA_ELETRONICA.indica(descricao) || ex_01(),
         _ => NEUROESTIMULADOR.indica(descricao),
     }
 }
@@ -1355,12 +1355,10 @@ mod tests_aliquota_zero {
             "FALHA: Aeronaves (88021100) devem possuir Alíquota Zero. Lei nº 10.865/2004, Art. 28, Inciso IV."
         );
 
-        // Drone / VANT (NCM 8806.10.00)
-        assert_eq!(
-            base_legal_de_aliquota_zero(88061000, ""),
-            None,
-            "FALHA: Drones (88061000) não constam do Art. 28, IV, da Lei nº 10.865/2004 (somente a posição 88.02)."
-        );
+        // Drone para transporte de passageiros (NCM 8806.10.00): art. 71, I, da IN 2121.
+        assert!(base_legal_de_aliquota_zero(88061000, "").is_some());
+        // Demais drones (posição 88.06) permanecem tributados.
+        assert_eq!(base_legal_de_aliquota_zero(88062100, ""), None);
 
         // Navios e Embarcações (NCM 8901.20.00): o Art. 28, X, trata de materiais, não de navios.
         assert_eq!(base_legal_de_aliquota_zero(89012000, ""), None);
@@ -1446,10 +1444,35 @@ mod tests_correcoes_aliquota_zero {
     }
 
     #[test]
-    fn aeronaves_somente_posicao_88_02() {
+    fn aeronaves_posicao_88_02_e_codigo_8806_10() {
         assert!(base_legal_de_aliquota_zero(88021100, "").is_some());
-        // Veículos aéreos não tripulados (posição 88.06) não constam do art. 28, IV.
-        assert_eq!(base_legal_de_aliquota_zero(88061000, ""), None);
+        assert!(base_legal_de_aliquota_zero(88061000, "").is_some());
+        assert_eq!(base_legal_de_aliquota_zero(88069100, ""), None);
+    }
+
+    #[test]
+    fn peixes_somente_0302_91_e_excetuado() {
+        // Art. 605, XX, "a", da IN RFB nº 2.121/2022: "03.02, exceto 0302.91.00".
+        assert_eq!(base_legal_de_aliquota_zero(3029100, ""), None);
+        assert!(base_legal_de_aliquota_zero(3029200, "").is_some());
+        assert!(base_legal_de_aliquota_zero(3029900, "").is_some());
+    }
+
+    #[test]
+    fn inoculantes_nos_codigos_do_art_605_vi() {
+        for ncm in [30024999, 30025900, 30029000, 30029099] {
+            let base = base_legal_de_aliquota_zero(ncm, "Inoculante para soja");
+            assert!(base.is_some(), "NCM {ncm}");
+        }
+    }
+
+    #[test]
+    fn acessibilidade_conforme_art_76_da_in_2121() {
+        assert!(base_legal_de_aliquota_zero(90219013, "").is_some());
+        assert!(base_legal_de_aliquota_zero(84729099, "Máquina de escrever em Braille").is_some());
+        assert!(base_legal_de_aliquota_zero(85258919, "Lupa eletrônica").is_some());
+        assert_eq!(base_legal_de_aliquota_zero(84729099, "Grampeador"), None);
+        assert_eq!(base_legal_de_aliquota_zero(85258919, "Webcam"), None);
     }
 
     #[test]
