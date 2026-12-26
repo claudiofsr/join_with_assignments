@@ -1,7 +1,7 @@
 use crate::{
     Arguments, JoinResult,
     Side::{Left, Right},
-    ToLiteralListExpr, coluna,
+    ToLiteralListExpr, coluna, get_cnpj_base_expr,
 };
 
 use claudiofsr_lib::{
@@ -249,11 +249,6 @@ pub fn codigo_nat_01() -> PolarsResult<Expr> {
     coluna_em(coluna(Left, "natureza"), [1u32])
 }
 
-/// 07 - Armazenagem de Mercadoria e Frete na Operação de Venda
-pub(crate) fn codigo_nat_07() -> PolarsResult<Expr> {
-    coluna_em(coluna(Left, "natureza"), [7u32])
-}
-
 /// Revenda (natureza 01) rateada ou vinculada à receita não tributada: CSTs sem exportação,
 /// reclassificados na auditoria para o CST 50.
 pub const CST_DE_REVENDA_PARA_50: [u16; 2] = [51, 53];
@@ -261,13 +256,46 @@ pub const CST_DE_REVENDA_PARA_50: [u16; 2] = [51, 53];
 /// Idem, para os CSTs com exportação, reclassificados para o CST 54.
 pub const CST_DE_REVENDA_PARA_54: [u16; 2] = [55, 56];
 
-/// Crédito de bens para revenda vinculado a receita não tributada no mercado interno (grupo 200).
+/// CSTs de saída com tributação das contribuições.
+const CST_DE_SAIDA_TRIBUTADA: [u16; 3] = [1, 2, 3];
+
+/// CSTs de saída sem pagamento: monofásica, substituição tributária, alíquota zero, isenção,
+/// sem incidência e suspensão.
+const CST_DE_SAIDA_SEM_PAGAMENTO: [u16; 6] = [4, 5, 6, 7, 8, 9];
+
+/// Há, na EFD, saída do mesmo contribuinte (CNPJ Base) e NCM que satisfaz a `condicao`?
+fn ha_saida_do_mesmo_ncm(condicao: Expr) -> PolarsResult<Expr> {
+    let contribuinte: Expr = get_cnpj_base_expr(coluna(Left, "contribuinte_cnpj"));
+
+    operacoes_de_saida()?
+        .and(condicao)
+        .fill_null(lit(false))
+        .any(true)
+        .over([contribuinte, col(coluna(Left, "ncm"))])
+}
+
+/// Bem para revenda (natureza 01) rateado para a receita não tributada cujas saídas, pela EFD,
+/// são tributadas: há saída tributada do mesmo NCM e nenhuma sem pagamento (art. 17 da Lei
+/// nº 11.033/2004 preserva o vínculo nesses casos). Sem saída identificada, nada muda.
 ///
-/// A aquisição para revenda contribui para a receita tributada (CST 50) ou, havendo exportação,
-/// para a tributada e a de exportação (CST 54): art. 3º, §§ 7º a 9º, das Leis nº 10.637/2002 e
-/// nº 10.833/2003.
-pub fn revenda_com_credito_nao_tributado() -> PolarsResult<Expr> {
-    Ok(codigo_nat_01()?.and(csts(CST_DE_REVENDA_PARA_50)?.or(csts(CST_DE_REVENDA_PARA_54)?)))
+/// No CST 55 ou 56 a exportação (que passa ao CST 54) não impede a reclassificação.
+///
+/// A avaliação usa todas as linhas: aplicar **antes** de qualquer filtro de linhas.
+pub fn revenda_reclassificavel() -> PolarsResult<Expr> {
+    let sem_pagamento: Expr = csts(CST_DE_SAIDA_SEM_PAGAMENTO)?;
+    let exportacao: Expr = cfop_de_exportacao_restritivo()?.fill_null(lit(false));
+
+    let tributada: Expr = ha_saida_do_mesmo_ncm(csts(CST_DE_SAIDA_TRIBUTADA)?)?;
+    let desonerada: Expr = ha_saida_do_mesmo_ncm(sem_pagamento.clone())?;
+    let desonerada_no_pais: Expr = ha_saida_do_mesmo_ncm(sem_pagamento.and(exportacao.not()))?;
+
+    let para_50: Expr = csts(CST_DE_REVENDA_PARA_50)?.and(desonerada.not());
+    let para_54: Expr = csts(CST_DE_REVENDA_PARA_54)?.and(desonerada_no_pais.not());
+
+    Ok(codigo_nat_01()?
+        .and(col(coluna(Left, "ncm")).is_not_null())
+        .and(tributada)
+        .and(para_50.or(para_54)))
 }
 
 /**
@@ -570,13 +598,18 @@ pub(crate) fn credito_sobre_bens_no_mercado_interno() -> PolarsResult<Expr> {
         .and(operacao_de_importacao().not()))
 }
 
+/// Natureza cujo crédito não decorre de documento emitido no mês
+/// (depreciação, amortização e estoque de abertura).
+pub(crate) fn natureza_sem_documento() -> PolarsResult<Expr> {
+    coluna_em(coluna(Left, "natureza"), NATUREZAS_SEM_DOCUMENTO_DO_MES)
+}
+
 /// Data do documento: a da NFe pareada e, na falta dela, a declarada na EFD.
 pub(crate) fn data_do_documento() -> PolarsResult<Expr> {
     let dia_emissao: &str = coluna(Right, "dia_emissao"); // "Dia da Emissão : NF Item (Todos)"
     let data_emissao: &str = coluna(Left, "data_emissao"); // "Data da Emissão do Documento Fiscal"
 
-    let sem_documento_do_mes: Expr =
-        coluna_em(coluna(Left, "natureza"), NATUREZAS_SEM_DOCUMENTO_DO_MES)?;
+    let sem_documento_do_mes: Expr = natureza_sem_documento()?;
 
     Ok(coalesce(&[
         col(dia_emissao),

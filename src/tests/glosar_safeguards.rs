@@ -222,3 +222,23 @@ fn literais_de_mensagem_tem_no_maximo_75_caracteres() {
 
     assert!(longas.is_empty(), "literais longos: {longas:#?}");
 }
+
+/// Regressão: mercadoria para revenda cuja descrição cita a palavra não é despesa vedada.
+#[test]
+fn situacoes_09_e_11_preservam_revenda_e_devolucao() -> JoinResult<()> {
+    let descricoes = ["LIVRO DE MARKETING", "LIVRO SOBRE PLANO DE SAUDE"];
+
+    for natureza in [1i32, 12] {
+        let mut df = base_de_credito(&[1; 2], &[50; 2])?;
+        df.with_column(Column::new(coluna(Left, "natureza").into(), [natureza; 2]))?;
+        let df = df.hstack(&[
+            Column::new(coluna(Left, "item_desc").into(), descricoes),
+            Column::new(coluna(Left, "contabil").into(), ["CUSTO"; 2]),
+        ])?;
+
+        let lazyframe = analisar_situacao11(analisar_situacao09(df.lazy())?)?;
+        let (bases, _) = bases_e_mensagens(&lazyframe.collect()?)?;
+        assert_eq!(bases, vec![Some(100.0); 2], "natureza {natureza}");
+    }
+    Ok(())
+}

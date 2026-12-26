@@ -7,7 +7,7 @@ use crate::{
     cfop_de_exportacao_expansivo, cfop_de_exportacao_restritivo, coluna, cst_50_a_66,
     cst_de_receita_bruta, csts, csts_nao_tributados, entrada_de_credito, get_cnpj_base_expr,
     operacoes_de_ajustes_ou_descontos, operacoes_de_saida, receita_bruta_cumulativa,
-    receita_bruta_nao_cumulativa, receita_nao_nula, revenda_com_credito_nao_tributado,
+    receita_bruta_nao_cumulativa, receita_nao_nula, revenda_reclassificavel,
     saida_de_receita_bruta,
 };
 
@@ -53,13 +53,16 @@ pub fn obter_consolidacao_nat(dataframe: &DataFrame, auditar: bool) -> JoinResul
     Ok(lazyframe.collect()?)
 }
 
+/// Coluna temporária: resultado de [`revenda_reclassificavel`], avaliado antes dos filtros.
+const RECLASSIFICAVEL: &str = "Revenda Reclassificável";
+
 /// Na auditoria, o crédito de bens para revenda rateado para a receita não tributada passa ao
 /// CST 50 (ou 54, havendo exportação) e ao grupo 100 do Código do Tipo de Crédito.
 fn reclassificar_revenda(auditar: bool) -> JoinResult<[Expr; 2]> {
     let cod: &str = coluna(Left, "cod_cred"); // "Código do Tipo de Crédito"
     let cst: &str = coluna(Left, "cst"); // "Código de Situação Tributária (CST)"
 
-    let reclassificar: Expr = revenda_com_credito_nao_tributado()?.and(lit(auditar));
+    let reclassificar: Expr = col(RECLASSIFICAVEL).and(lit(auditar));
     let grupo_200_ou_300: Expr = col(cod).gt_eq(lit(200)).and(col(cod).lt(lit(400)));
 
     Ok([
@@ -125,6 +128,7 @@ fn selecionar_colunas_apos_filtros(lazyframe: LazyFrame, auditar: bool) -> JoinR
     ];
 
     let lazy_filtered: LazyFrame = lazyframe
+        .with_column(revenda_reclassificavel()?.alias(RECLASSIFICAVEL))
         .filter(operacoes_desejadas)
         .filter(
             entrada_de_credito()?

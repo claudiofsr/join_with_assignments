@@ -5,7 +5,6 @@
 use super::*;
 
 const SEM_DIREITO: &str = "NCM 00000000 : Alíquota Zero - Lei fictícia.";
-const DRAWBACK: &str = "NCM 00000000 : Alíquota Zero - Drawback Integrado.";
 
 /// Linhas de crédito sem documento pareado, com o enquadramento já atribuído.
 fn linhas(cfops: &[i32], enquadramentos: &[Option<&str>]) -> JoinResult<DataFrame> {
@@ -17,7 +16,6 @@ fn linhas(cfops: &[i32], enquadramentos: &[Option<&str>]) -> JoinResult<DataFram
         coluna(Left, "cfop") => cfops.to_vec(),
         coluna(Left, "valor_bc") => vec![100.0f64; n],
         coluna(Middle, "glosar") => vec![None::<&str>; n],
-        ALIQUOTA_ZERO => enquadramentos.to_vec(),
         INCIDENCIA_MONOFASICA => enquadramentos.to_vec(),
         coluna(Left, "ncm") => vec!["0000.00.00"; n],
     ]?;
@@ -57,28 +55,42 @@ fn bases(lf: LazyFrame) -> JoinResult<Vec<f64>> {
         .collect())
 }
 
-#[test]
-fn situacao03_sem_documento() -> JoinResult<()> {
-    // Sem enquadramento (só o NCM não basta): nada muda. Drawback exige documento.
-    let df = linhas(&[1102; 3], &[Some(SEM_DIREITO), None, Some(DRAWBACK)])?;
-    // Natureza 02 (insumo): a revenda monofásica pertence à Situação 07.
-    let df = df
-        .lazy()
-        .with_columns([
-            lit(2).alias(coluna(Left, "natureza")),
-            lit(NULL)
-                .cast(DataType::String)
-                .alias(INCIDENCIA_MONOFASICA),
-        ])
-        .collect()?;
+/// Documento pareado fictício: (verificação, NCM, descrição) da NFe.
+type Documento = (Option<&'static str>, &'static str, &'static str);
 
-    let resultado = analisar_situacao03(df.lazy(), true)?.collect()?;
-    let mensagem = resultado.column(coluna(Middle, "glosar"))?.str()?;
-    println!("{:?}", mensagem.get(0));
-    assert!(mensagem.get(0).is_some_and(|m| {
-        m.contains("Sem documento fiscal pareado") && !m.contains("foram constatadas")
-    }));
-    assert_eq!(bases(resultado.lazy())?, vec![0.0, 100.0, 100.0]);
+#[test]
+fn situacao03_exige_documento_pareado_com_ncm_e_descricao() -> JoinResult<()> {
+    let documentos: [Documento; 4] = [
+        (Some("Valores iguais"), "4901.99.00", "LIVRO DE HISTORIA"),
+        (None, "4901.99.00", "LIVRO DE HISTORIA"), // sem documento pareado
+        (Some("Valores iguais"), "4901.99.00", "CADERNO"), // descrição não condiz
+        (Some("Valores iguais"), "9403.60.00", "LIVRO"), // NCM sem alíquota zero
+    ];
+    let n = documentos.len();
+
+    let mut df = linhas(&[1102; 4], &[None; 4])?;
+    for (nome, valores) in [
+        (
+            coluna(Middle, "verificacao"),
+            documentos.map(|d| d.0).to_vec(),
+        ),
+        (coluna(Right, "ncm"), documentos.map(|d| Some(d.1)).to_vec()),
+        (
+            coluna(Right, "descricao_mercadoria"),
+            documentos.map(|d| Some(d.2)).to_vec(),
+        ),
+        (coluna(Right, "origem"), vec![Some("NFe"); n]),
+        (coluna(Right, "cfop"), vec![None; n]),
+    ] {
+        df.with_column(Column::new(nome.into(), valores))?;
+    }
+    let df = df.lazy().with_columns([
+        lit(2).alias(coluna(Left, "natureza")),
+        col(coluna(Right, "cfop")).cast(DataType::Int64),
+    ]);
+
+    let resultado = analisar_situacao03(df)?.collect()?;
+    assert_eq!(bases(resultado.lazy())?, vec![0.0, 100.0, 100.0, 100.0]);
     Ok(())
 }
 

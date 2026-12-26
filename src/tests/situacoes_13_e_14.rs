@@ -221,3 +221,41 @@ fn situacao14_glosa_revenda_de_cigarros_e_motocicletas() -> JoinResult<()> {
 
     Ok(())
 }
+
+/// Regressão: depreciação e estoque de abertura não têm número de documento por natureza.
+#[test]
+fn situacao13_preserva_naturezas_sem_documento() -> JoinResult<()> {
+    configure_the_environment();
+
+    let naturezas = [2i32, 9, 10, 11, 18];
+    let n = naturezas.len();
+    let valor_bc = coluna(Left, "valor_bc");
+
+    let dataframe: DataFrame = df![
+        coluna(Left, "tipo_operacao") => vec![1i32; n],
+        coluna(Left, "cst") => vec![50i32; n],
+        coluna(Left, "natureza") => naturezas.to_vec(),
+        coluna(Left, "cfop") => vec![None::<i32>; n],
+        coluna(Left, "num_doc") => vec![None::<i64>; n],
+        coluna(Left, "contribuinte_cnpj") => vec!["11.222.333/0001-81"; n],
+        coluna(Left, "cnpj_particip") => vec!["11.222.333/0002-62"; n],
+        coluna(Right, "participante_cnpj") => vec![None::<&str>; n],
+        valor_bc => vec![100.0f64; n],
+        coluna(Middle, "glosar") => vec![None::<&str>; n],
+    ]?;
+
+    let resultado: DataFrame = analisar_situacao13(dataframe.lazy())?.collect()?;
+
+    let bases: Vec<Option<f64>> = resultado.column(valor_bc)?.f64()?.iter().collect();
+    assert_eq!(
+        bases,
+        vec![
+            Some(0.0),
+            Some(100.0),
+            Some(100.0),
+            Some(100.0),
+            Some(100.0)
+        ]
+    );
+    Ok(())
+}

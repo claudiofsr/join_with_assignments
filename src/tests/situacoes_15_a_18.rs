@@ -60,20 +60,54 @@ fn situacao17_glosa_pessoa_fisica_sem_alcancar_presumido_e_devolucao() -> JoinRe
     Ok(())
 }
 
-#[test]
-fn situacao18_sinaliza_sem_alterar_a_base() -> JoinResult<()> {
-    let df = entradas(&[53, 50], &[1, 1], &[1102; 2])?;
-    let resultado = analisar_situacao18(df.lazy())?.collect()?;
-    let mensagens = resultado.column(coluna(Middle, "glosar"))?.str()?;
+/// Situação 18: entradas e saídas fictícias de revenda; retorna as linhas sinalizadas.
+fn sinalizadas_na_situacao18(saidas: &[(i32, i32, &str)], cst: i32) -> JoinResult<bool> {
+    let n = saidas.len() + 1;
+    let mut tipos = vec![1i32];
+    let mut csts = vec![cst];
+    let mut cfops = vec![1102];
+    let mut ncms = vec!["6109.10.00"];
+    for &(cst_da_saida, cfop, ncm) in saidas {
+        tipos.push(2);
+        csts.push(cst_da_saida);
+        cfops.push(cfop);
+        ncms.push(ncm);
+    }
 
-    assert!(
-        mensagens
-            .get(0)
-            .is_some_and(|m| m.starts_with("Situação 18:"))
-    );
-    assert_eq!(mensagens.get(1), None);
+    let df = df![
+        coluna(Left, "tipo_operacao") => tipos,
+        coluna(Left, "cst") => csts,
+        coluna(Left, "natureza") => vec![1i32; n],
+        coluna(Left, "cfop") => cfops,
+        coluna(Left, "ncm") => ncms,
+        coluna(Left, "contribuinte_cnpj") => vec!["11.222.333/0001-81"; n],
+        coluna(Left, "valor_bc") => vec![100.0f64; n],
+        coluna(Middle, "glosar") => vec![None::<&str>; n],
+    ]?;
+
+    let resultado = analisar_situacao18(df.lazy())?.collect()?;
     let base = resultado.column(coluna(Left, "valor_bc"))?.f64()?;
-    assert_eq!(base.get(0), Some(100.0));
+    assert_eq!(base.get(0), Some(100.0), "a base não é alterada");
+
+    let mensagem = resultado.column(coluna(Middle, "glosar"))?.str()?.get(0);
+    Ok(mensagem.is_some_and(|m| m.starts_with("Situação 18:")))
+}
+
+#[test]
+fn situacao18_exige_saida_tributada_e_nenhuma_sem_pagamento() -> JoinResult<()> {
+    const NCM: &str = "6109.10.00";
+    let tributada = (1, 5102, NCM);
+    let aliquota_zero = (6, 5102, NCM);
+    let exportacao = (8, 7102, NCM);
+
+    assert!(sinalizadas_na_situacao18(&[tributada], 53)?);
+    assert!(!sinalizadas_na_situacao18(&[], 53)?, "sem saída");
+    assert!(!sinalizadas_na_situacao18(&[(1, 5102, "4901.99.00")], 53)?);
+    assert!(!sinalizadas_na_situacao18(&[tributada, aliquota_zero], 53)?);
+    assert!(!sinalizadas_na_situacao18(&[tributada, exportacao], 53)?);
+    assert!(sinalizadas_na_situacao18(&[tributada, exportacao], 56)?);
+    assert!(!sinalizadas_na_situacao18(&[tributada, aliquota_zero], 56)?);
+    assert!(!sinalizadas_na_situacao18(&[tributada], 50)?);
     Ok(())
 }
 
@@ -127,48 +161,5 @@ fn situacao07_glosa_revenda_de_monofasico_sem_nfe() -> JoinResult<()> {
     df.with_column(Column::new(coluna(Left, "ncm").into(), ["3303.00.10"; 2]))?;
 
     assert_eq!(bases(df, analisar_situacao07)?, vec![0.0, 100.0]);
-    Ok(())
-}
-
-#[test]
-fn situacao03_alcanca_aliquota_zero_sem_documento_pareado() -> JoinResult<()> {
-    let n = 2;
-    let mut df = entradas(&[50, 60], &[1, 1], &[1102; 2])?;
-    for nome in [
-        coluna(Middle, "verificacao"),
-        coluna(Right, "origem"),
-        coluna(Right, "regime_tributario"),
-        coluna(Right, "cfop"),
-        coluna(Right, "aliq_pis"),
-        coluna(Right, "aliq_cof"),
-        INCIDENCIA_MONOFASICA,
-    ] {
-        df.with_column(Column::full_null(nome.into(), n, &DataType::Null))?;
-    }
-    let df = df
-        .lazy()
-        .with_columns([
-            col(coluna(Right, "origem")).cast(DataType::String),
-            col(coluna(Right, "regime_tributario")).cast(DataType::Int64),
-            col(coluna(Right, "cfop")).cast(DataType::Int64),
-            col(coluna(Right, "aliq_pis")).cast(DataType::Float64),
-            col(coluna(Right, "aliq_cof")).cast(DataType::Float64),
-            lit("2025-01-01")
-                .str()
-                .to_date(StrptimeOptions::default())
-                .alias(coluna(Left, "pa")),
-            lit("Alíquota Zero").alias(ALIQUOTA_ZERO),
-            lit("1006.30.21").alias(coluna(Left, "ncm")),
-        ])
-        .collect()?;
-
-    assert_eq!(
-        bases(df.clone(), |lf| analisar_situacao03(lf, true))?,
-        vec![0.0, 100.0]
-    );
-    assert_eq!(
-        bases(df, |lf| analisar_situacao03(lf, false))?,
-        vec![100.0, 100.0]
-    );
     Ok(())
 }

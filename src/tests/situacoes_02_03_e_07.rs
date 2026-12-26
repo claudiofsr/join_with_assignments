@@ -63,11 +63,17 @@ fn glosar(
     let emissoes: Vec<&str> = linhas.iter().map(|l| l.emissao).collect();
     let pis: Vec<f64> = linhas.iter().map(|l| l.aliq_pis).collect();
     let cof: Vec<f64> = linhas.iter().map(|l| l.aliq_cof).collect();
-    let zero: Vec<Option<&str>> = linhas
+    let ncm_nfe = coluna(Right, "ncm");
+    let descricao_nfe = coluna(Right, "descricao_mercadoria");
+    // O documento enquadra o item na Alíquota Zero (livro) ou não (móvel).
+    let ncms_nfe: Vec<&str> = linhas
         .iter()
         .map(|l| {
-            l.aliquota_zero
-                .then_some("NCM 1: Alíquota Zero - Lei de teste.")
+            if l.aliquota_zero {
+                "4901.99.00"
+            } else {
+                "9403.60.00"
+            }
         })
         .collect();
     let mono: Vec<Option<&str>> = linhas
@@ -100,7 +106,8 @@ fn glosar(
         regime => &regimes,
         aliq_pis => &pis,
         aliq_cof => &cof,
-        ALIQUOTA_ZERO => &zero,
+        ncm_nfe => &ncms_nfe,
+        descricao_nfe => vec!["LIVRO"; n],
         INCIDENCIA_MONOFASICA => &mono,
         ncm => &ncms,
         valor_bc => &valores,
@@ -257,7 +264,7 @@ fn situacao03_aliquota_zero_e_reducao_da_lc_224_conforme_o_periodo_de_apuracao()
         },
     ];
 
-    let resultado = glosar(&linhas, |lf| analisar_situacao03(lf, true))?;
+    let resultado = glosar(&linhas, analisar_situacao03)?;
 
     assert_glosas(
         &resultado,
@@ -373,7 +380,7 @@ fn situacoes_03_e_07_nao_se_sobrepoem() -> JoinResult<()> {
     ];
 
     assert_glosas(
-        &glosar(&linhas, |lf| analisar_situacao03(lf, true))?,
+        &glosar(&linhas, analisar_situacao03)?,
         "Situação 03:",
         &[false, true, false],
     );

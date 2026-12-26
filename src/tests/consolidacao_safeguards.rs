@@ -134,6 +134,8 @@ fn auditoria_reclassifica_o_rateio_de_bens_para_revenda() -> JoinResult<()> {
         coluna(Left, "natureza") => [1i64, 1, 1, 2],
         cst => [53i64, 56, 52, 53],
         cod => [201i64, 208, 301, 201],
+        // Só a revenda (natureza 01, CST 51/53/55/56) com saídas tributadas.
+        RECLASSIFICAVEL => [true, true, false, false],
     ]?;
 
     let avaliar = |auditar: bool| -> JoinResult<(Vec<i64>, Vec<i64>)> {
