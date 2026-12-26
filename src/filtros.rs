@@ -245,6 +245,22 @@ pub fn codigo_nat_01() -> PolarsResult<Expr> {
     coluna_em(coluna(Left, "natureza"), [1u32])
 }
 
+/// Revenda (natureza 01) rateada ou vinculada à receita não tributada: CSTs sem exportação,
+/// reclassificados na auditoria para o CST 50.
+pub const CST_DE_REVENDA_PARA_50: [u16; 2] = [51, 53];
+
+/// Idem, para os CSTs com exportação, reclassificados para o CST 54.
+pub const CST_DE_REVENDA_PARA_54: [u16; 2] = [55, 56];
+
+/// Crédito de bens para revenda vinculado a receita não tributada no mercado interno (grupo 200).
+///
+/// A aquisição para revenda contribui para a receita tributada (CST 50) ou, havendo exportação,
+/// para a tributada e a de exportação (CST 54): art. 3º, §§ 7º a 9º, das Leis nº 10.637/2002 e
+/// nº 10.833/2003.
+pub fn revenda_com_credito_nao_tributado() -> PolarsResult<Expr> {
+    Ok(codigo_nat_01()?.and(csts(CST_DE_REVENDA_PARA_50)?.or(csts(CST_DE_REVENDA_PARA_54)?)))
+}
+
 /**
 CFOP de Exportacao:
 

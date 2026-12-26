@@ -2,11 +2,12 @@ use polars::{datatypes::DataType, prelude::*};
 use std::ops::Neg;
 
 use crate::{
-    ExprExtension, JoinResult, LazyFrameExtension, RateioDosCreditos, Side::Left,
-    ToLiteralListExpr, argumentos_de_uniao, cfop_de_exportacao_expansivo,
-    cfop_de_exportacao_restritivo, coluna, cst_50_a_66, cst_de_receita_bruta, csts,
-    csts_nao_tributados, entrada_de_credito, get_cnpj_base_expr, operacoes_de_ajustes_ou_descontos,
-    operacoes_de_saida, receita_bruta_cumulativa, receita_bruta_nao_cumulativa, receita_nao_nula,
+    CST_DE_REVENDA_PARA_50, CST_DE_REVENDA_PARA_54, ExprExtension, JoinResult, LazyFrameExtension,
+    RateioDosCreditos, Side::Left, ToLiteralListExpr, argumentos_de_uniao,
+    cfop_de_exportacao_expansivo, cfop_de_exportacao_restritivo, coluna, cst_50_a_66,
+    cst_de_receita_bruta, csts, csts_nao_tributados, entrada_de_credito, get_cnpj_base_expr,
+    operacoes_de_ajustes_ou_descontos, operacoes_de_saida, receita_bruta_cumulativa,
+    receita_bruta_nao_cumulativa, receita_nao_nula, revenda_com_credito_nao_tributado,
     saida_de_receita_bruta,
 };
 
@@ -50,6 +51,31 @@ pub fn obter_consolidacao_nat(dataframe: &DataFrame, auditar: bool) -> JoinResul
     let lazyframe: LazyFrame = rename_columns(lazyframe)?;
 
     Ok(lazyframe.collect()?)
+}
+
+/// Na auditoria, o crédito de bens para revenda rateado para a receita não tributada passa ao
+/// CST 50 (ou 54, havendo exportação) e ao grupo 100 do Código do Tipo de Crédito.
+fn reclassificar_revenda(auditar: bool) -> JoinResult<[Expr; 2]> {
+    let cod: &str = coluna(Left, "cod_cred"); // "Código do Tipo de Crédito"
+    let cst: &str = coluna(Left, "cst"); // "Código de Situação Tributária (CST)"
+
+    let reclassificar: Expr = revenda_com_credito_nao_tributado()?.and(lit(auditar));
+    let grupo_200_ou_300: Expr = col(cod).gt_eq(lit(200)).and(col(cod).lt(lit(400)));
+
+    Ok([
+        when(reclassificar.clone().and(csts(CST_DE_REVENDA_PARA_50)?))
+            .then(lit(50))
+            .when(reclassificar.clone().and(csts(CST_DE_REVENDA_PARA_54)?))
+            .then(lit(54))
+            .otherwise(col(cst))
+            .cast(DataType::Int64)
+            .alias(cst),
+        when(reclassificar.and(grupo_200_ou_300))
+            .then(col(cod) % lit(100) + lit(100))
+            .otherwise(col(cod))
+            .cast(DataType::Int64)
+            .alias(cod),
+    ])
 }
 
 /// Reter apenas as colunas de interesse.
@@ -142,28 +168,7 @@ fn selecionar_colunas_apos_filtros(lazyframe: LazyFrame, auditar: bool) -> JoinR
             .cast(DataType::Int64)
             .alias(cod),
         ])
-        /*
-        .with_columns([
-            // 1. Correção de CST: Natureza 01 -> CST 50 (se auditar for true)
-            // Regra de Auditoria: Qualquer CST sob a Natureza 01 é convertido para CST 50
-            when(bens_para_revenda.clone().and(lit(auditar)))
-                .then(lit(50))
-                .otherwise(col(cst))
-                .cast(DataType::Int64)
-                .alias(cst),
-            // 2. Correção de Código de Tipo de Crédito: Natureza 01 -> Código 101 (se auditar for true)
-            when(
-                bens_para_revenda
-                    .and(col(cod).is_not_null())
-                    .and(col(cod).neq(101))
-                    .and(lit(auditar)),
-            )
-            .then(lit(101))
-            .otherwise(col(cod))
-            .cast(DataType::Int64)
-            .alias(cod),
-        ])
-        */
+        .with_columns(reclassificar_revenda(auditar)?)
         /*
         // Correção: CST 9 && Registro C170 --> "valor_item" = 0.0
         .with_column(

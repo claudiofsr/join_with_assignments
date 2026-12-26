@@ -124,3 +124,37 @@ fn trimestral_acumula_a_base_liquida_dos_meses() -> JoinResult<()> {
     assert_eq!(trim.column(total)?.f64()?.get(0), Some(3000.0));
     Ok(())
 }
+
+/// Revenda rateada para receita não tributada: CST 50/54 e grupo 100 somente na auditoria.
+#[test]
+fn auditoria_reclassifica_o_rateio_de_bens_para_revenda() -> JoinResult<()> {
+    let cod = coluna(Left, "cod_cred");
+    let cst = coluna(Left, "cst");
+    let df = df![
+        coluna(Left, "natureza") => [1i64, 1, 1, 2],
+        cst => [53i64, 56, 52, 53],
+        cod => [201i64, 208, 301, 201],
+    ]?;
+
+    let avaliar = |auditar: bool| -> JoinResult<(Vec<i64>, Vec<i64>)> {
+        let resultado = df
+            .clone()
+            .lazy()
+            .with_columns(reclassificar_revenda(auditar)?)
+            .collect()?;
+        let valores = |nome: &str| -> JoinResult<Vec<i64>> {
+            Ok(resultado.column(nome)?.i64()?.iter().flatten().collect())
+        };
+        Ok((valores(cst)?, valores(cod)?))
+    };
+
+    assert_eq!(
+        avaliar(true)?,
+        (vec![50, 54, 52, 53], vec![101, 108, 301, 201])
+    );
+    assert_eq!(
+        avaliar(false)?,
+        (vec![53, 56, 52, 53], vec![201, 208, 301, 201])
+    );
+    Ok(())
+}

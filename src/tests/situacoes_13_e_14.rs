@@ -5,12 +5,13 @@ const CNPJ_DECLARANTE: &str = "11.111.111/0001-91";
 /// CNPJ fictício de terceiro.
 const CNPJ_TERCEIRO: &str = "11.222.333/0001-81";
 
-/// Lançamento mínimo necessário para exercitar as Situações 15 e 16.
+/// Lançamento mínimo necessário para exercitar as Situações 13 e 14.
 struct Linha {
     tipo_operacao: i32,
     cst: i32,
     natureza: Option<i32>,
     cnpj_particip: Option<&'static str>,
+    participante_na_nfe: Option<&'static str>,
     num_doc: Option<u64>,
     ncm: Option<&'static str>,
 }
@@ -21,6 +22,7 @@ const BASE: Linha = Linha {
     cst: 50,
     natureza: Some(1),
     cnpj_particip: Some(CNPJ_TERCEIRO),
+    participante_na_nfe: None,
     num_doc: None,
     ncm: Some("9403.50.00"),
 };
@@ -37,6 +39,8 @@ fn glosar(
     let contribuinte_cnpj = coluna(Left, "contribuinte_cnpj");
     let cnpj_particip = coluna(Left, "cnpj_particip");
     let ncm = coluna(Left, "ncm");
+    let cfop = coluna(Left, "cfop");
+    let participante_nfe = coluna(Right, "participante_cnpj");
     let num_doc = coluna(Left, "num_doc");
     let valor_bc = coluna(Left, "valor_bc");
     let glosar = coluna(Middle, "glosar");
@@ -51,6 +55,8 @@ fn glosar(
     let ncms: Vec<Option<&str>> = linhas.iter().map(|l| l.ncm).collect();
     let valores: Vec<f64> = vec![100.0; n];
     let glosas: Vec<Option<&str>> = vec![None; n];
+    let cfops: Vec<i32> = vec![1102; n];
+    let na_nfe: Vec<Option<&str>> = linhas.iter().map(|l| l.participante_na_nfe).collect();
 
     let dataframe: DataFrame = df![
         tipo_operacao => &tipos,
@@ -60,6 +66,8 @@ fn glosar(
         cnpj_particip => &participantes,
         num_doc => num_docs,
         ncm => &ncms,
+        cfop => &cfops,
+        participante_nfe => &na_nfe,
         valor_bc => &valores,
         glosar => &glosas,
     ]?;
@@ -92,7 +100,7 @@ fn assert_glosas(resultado: &[(Option<f64>, Option<String>)], prefixo: &str, esp
 }
 
 #[test]
-fn situacao15_glosa_credito_quando_participante_e_o_proprio_contribuinte() -> JoinResult<()> {
+fn situacao13_glosa_credito_quando_participante_e_o_proprio_contribuinte() -> JoinResult<()> {
     configure_the_environment();
 
     let linhas = [
@@ -122,21 +130,44 @@ fn situacao15_glosa_credito_quando_participante_e_o_proprio_contribuinte() -> Jo
             num_doc: None,
             ..BASE
         },
+        // 5: outro estabelecimento da mesma pessoa jurídica
+        Linha {
+            cnpj_particip: Some("11.111.111/0002-72"),
+            ..BASE
+        },
+        // 6: devolução de vendas
+        Linha {
+            natureza: Some(12),
+            cnpj_particip: Some(CNPJ_DECLARANTE),
+            ..BASE
+        },
+        // 7: a NFe identifica um terceiro
+        Linha {
+            cnpj_particip: Some(CNPJ_DECLARANTE),
+            participante_na_nfe: Some(CNPJ_TERCEIRO),
+            ..BASE
+        },
+        // 8: próprio contribuinte, mas com número de documento
+        Linha {
+            cnpj_particip: Some(CNPJ_DECLARANTE),
+            num_doc: Some(10),
+            ..BASE
+        },
     ];
 
-    let resultado = glosar(&linhas, analisar_situacao15)?;
+    let resultado = glosar(&linhas, analisar_situacao13)?;
 
     assert_glosas(
         &resultado,
-        "Situação 15:",
-        &[true, true, false, false, false],
+        "Situação 13:",
+        &[true, true, false, false, false, true, false, false, false],
     );
 
     Ok(())
 }
 
 #[test]
-fn situacao16_glosa_revenda_de_cigarros_e_motocicletas() -> JoinResult<()> {
+fn situacao14_glosa_revenda_de_cigarros_e_motocicletas() -> JoinResult<()> {
     configure_the_environment();
 
     let linhas = [
@@ -180,11 +211,11 @@ fn situacao16_glosa_revenda_de_cigarros_e_motocicletas() -> JoinResult<()> {
         },
     ];
 
-    let resultado = glosar(&linhas, analisar_situacao16)?;
+    let resultado = glosar(&linhas, analisar_situacao14)?;
 
     assert_glosas(
         &resultado,
-        "Situação 16:",
+        "Situação 14:",
         &[true, true, true, false, false, false, false, false],
     );
 

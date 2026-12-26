@@ -3,7 +3,7 @@ use super::*;
 /// Regressão (M2): na auditoria, a devolução de vendas (natureza 12) vincula-se
 /// exclusivamente à receita tributada no mercado interno — CST 50 e código 101
 /// (art. 3º, VIII, das Leis nº 10.637/2002 e nº 10.833/2003; art. 192 da IN RFB nº 2.121/2022).
-/// A aba original preserva o declarado; créditos comuns (natureza 01) não são alterados.
+/// A aba original preserva o declarado; a revenda rateada (CST 53) passa ao CST 50.
 #[test]
 fn devolucao_vira_cst_50_e_codigo_101_somente_na_auditoria() -> JoinResult<()> {
     let cst = coluna(Left, "cst");
@@ -47,11 +47,8 @@ fn devolucao_vira_cst_50_e_codigo_101_somente_na_auditoria() -> JoinResult<()> {
         vec![Some(106), Some(101), Some(103), None]
     );
 
-    // Auditoria: natureza 12 -> CST 50 e código 101; natureza 01 (CST 53) intacta.
-    assert_eq!(
-        valores(&auditado, cst)?,
-        vec![Some(50), Some(50), Some(53), Some(50)]
-    );
+    // Auditoria: natureza 12 -> CST 50 e código 101; natureza 01 (CST 53) -> CST 50.
+    assert_eq!(valores(&auditado, cst)?, vec![Some(50); 4]);
     assert_eq!(
         valores(&auditado, cod)?,
         vec![Some(101), Some(101), Some(103), None]

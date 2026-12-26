@@ -12,7 +12,9 @@ fn base_de_credito(tipos: &[i32], csts: &[i32]) -> JoinResult<DataFrame> {
     ]?)
 }
 
-fn bases_e_mensagens(df: &DataFrame) -> JoinResult<(Vec<Option<f64>>, Vec<Option<String>>)> {
+type BasesMsgs = (Vec<Option<f64>>, Vec<Option<String>>);
+
+fn bases_e_mensagens(df: &DataFrame) -> JoinResult<BasesMsgs> {
     let bases = df.column(coluna(Left, "valor_bc"))?.f64()?.iter().collect();
     let mensagens = df
         .column(coluna(Middle, "glosar"))?

@@ -40,8 +40,10 @@ fn glosar(
     let natureza = coluna(Left, "natureza");
     let pa = coluna(Left, "pa");
     let dia_emissao = coluna(Right, "dia_emissao");
+    let data_emissao = coluna(Left, "data_emissao");
     let verificacao = coluna(Middle, "verificacao");
     let cfop = coluna(Right, "cfop");
+    let cfop_efd = coluna(Left, "cfop");
     let origem = coluna(Right, "origem");
     let regime = coluna(Right, "regime_tributario");
     let aliq_pis = coluna(Right, "aliq_pis");
@@ -90,8 +92,10 @@ fn glosar(
         PERIODO_DE_APURACAO_INICIAL => &iniciais,
         PERIODO_DE_APURACAO_FINAL => &finais,
         dia_emissao => &emissoes,
+        data_emissao => &emissoes,
         verificacao => &verificacoes,
         cfop => &cfops,
+        cfop_efd => &cfops,
         origem => &origens,
         regime => &regimes,
         aliq_pis => &pis,
@@ -118,7 +122,8 @@ fn glosar(
         col(PERIODO_DE_APURACAO_FINAL)
             .str()
             .to_date(options.clone()),
-        col(dia_emissao).str().to_date(options),
+        col(dia_emissao).str().to_date(options.clone()),
+        col(data_emissao).str().to_date(options),
     ]);
 
     let resultado: DataFrame = analisar(lazyframe)?.collect()?;
@@ -252,7 +257,7 @@ fn situacao03_aliquota_zero_e_reducao_da_lc_224_conforme_o_periodo_de_apuracao()
         },
     ];
 
-    let resultado = glosar(&linhas, analisar_situacao03)?;
+    let resultado = glosar(&linhas, |lf| analisar_situacao03(lf, true))?;
 
     assert_glosas(
         &resultado,
@@ -305,7 +310,7 @@ fn situacao07_monofasico_para_revenda_independe_da_aliquota_da_nfe() -> JoinResu
             natureza: 1,
             ..BASE
         },
-        // 4: motocicleta (NCM 8711): substituição tributária (art. 15), tratada na Situação 16
+        // 4: motocicleta (NCM 8711): substituição tributária (art. 15), tratada na Situação 14
         Linha {
             natureza: 1,
             monofasico: true,
@@ -351,7 +356,7 @@ fn situacoes_03_e_07_nao_se_sobrepoem() -> JoinResult<()> {
         aliq_cof: 0.0,
         ..BASE
     };
-    // Motocicleta (substituição tributária): somente a Situação 16 glosa.
+    // Motocicleta (substituição tributária): somente a Situação 14 glosa.
     let motocicleta_com_aliquota_zero = Linha {
         natureza: 1,
         monofasico: true,
@@ -368,7 +373,7 @@ fn situacoes_03_e_07_nao_se_sobrepoem() -> JoinResult<()> {
     ];
 
     assert_glosas(
-        &glosar(&linhas, analisar_situacao03)?,
+        &glosar(&linhas, |lf| analisar_situacao03(lf, true))?,
         "Situação 03:",
         &[false, true, false],
     );

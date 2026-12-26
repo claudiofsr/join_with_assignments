@@ -26,6 +26,7 @@ fn test_analisar_situacao02() -> JoinResult<()> {
             "Situação 01 &", "", "",
             "Situação 01 &", "", ""
         ],
+        "Data da Emissão do Documento Fiscal" => [None::<&str>; 6],
         "Dia da Emissão : NF Item (Todos)" => [
             "2022-01-01", "2022-02-01", "2022-03-01",
             "2011-04-01", "2022-01-01", "2022-05-02"
