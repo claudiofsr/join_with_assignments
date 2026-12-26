@@ -1426,14 +1426,10 @@ fn analisar_situacao18(lazyframe: LazyFrame) -> JoinResult<LazyFrame> {
         [
             col(glosar),
             lit("Situação 18:"),
-            lit("Bens para revenda vinculados a receita não tributada por rateio:"),
-            lit("reclassificar para o CST 50 (ou 54, havendo exportação), sem direito a"),
-            lit(
-                "ressarcimento da parcela (art. 3º, §§ 7º a 9º, das Leis nº 10.637/2002 e nº 10.833/2003; art. 16 da Lei nº 11.116/2005).",
-            ),
-            lit(
-                "Confirmar a destinação: vendas com suspensão, isenção, alíquota zero ou não incidência permitem manter o crédito (art. 17 da Lei nº 11.033/2004), salvo vedação específica.",
-            ),
+            lit("Bens para revenda não gera direito a ressarcimento (art. 3º, §§ 7º a 9º,"),
+            lit("das Leis nº 10.637/2002 e nº 10.833/2003; art. 16 da Lei nº 11.116/2005)."),
+            lit("Sem alterar os valores da base de cálculo, foi realizada a"),
+            lit("reclassificação para o CST 50 (ou 54, havendo exportação),"),
             lit("&"),
         ],
         " ",
