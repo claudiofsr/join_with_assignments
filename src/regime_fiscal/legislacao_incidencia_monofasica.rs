@@ -1,6 +1,6 @@
 //! Regras de enquadramento legal da Incidência Monofásica (Tributação Concentrada) de PIS e COFINS.
 //!
-//! Vigente em novembro de 2026.
+//! Vigente em dezembro de 2026.
 //! Nota de Transição: Este regime será extinto em 01/01/2027 pela LC nº 214/2025, sendo substituído pela CBS/IBS.
 //!
 //! Contempla as cadeias de incidência concentrada com base nas normas federais consolidadas:
@@ -12,12 +12,38 @@
 //! - Medida Provisória nº 2.158-35/2001, Art. 43 (Motocicletas)
 //! - Lei nº 13.097/2015, Art. 14 (Bebidas Frias) e Art. 147 (Incentivo a Bicicletas)
 
-use crate::regime_fiscal::{
-    descricao_indica_agua, descricao_indica_bebida_fria, descricao_indica_etanol,
-    descricao_indica_ex, descricao_indica_inoculante, descricao_indica_lacteo,
-    descricao_indica_maquina_pesada, descricao_indica_sabao_de_toucador,
-    descricao_indica_uso_automotivo, descricao_indica_vidro_eletrico,
+use crate::regime_fiscal::qualificacoes::{
+    AGUA_MINERAL, AGUA_NAO_NATURAL, INOCULANTE, Qualificacao, descricao_indica_ex,
+    descricao_indica_sabao_de_toucador,
 };
+
+/// Bebidas frias do parágrafo único do art. 14 da Lei nº 13.097/2015.
+static BEBIDA_FRIA: Qualificacao = Qualificacao::new(
+    r"(?i)refrigerante|refresco|cerveja|energ[ée]tic|isot[ôo]nic|repositor|taurina|cafe[íi]na|\bch[áa]\b",
+);
+
+/// Água (posição 22.01).
+static AGUA: Qualificacao = Qualificacao::new(r"(?i)\b[áa]gua");
+
+/// Peça própria para veículos automotores.
+static USO_AUTOMOTIVO: Qualificacao =
+    Qualificacao::new(r"(?i)ve[íi]c|automot|autom[óo]vel|caminh|[ôo]nibus|trator|\bmotor");
+
+/// Peça própria para máquinas das posições 84.29 e 84.33.
+static MAQUINA_PESADA: Qualificacao =
+    Qualificacao::new(r"(?i)trator|escavad|carregad|niveladora|bulldozer|colheit|ca[çc]amba");
+
+/// Acionamento elétrico de vidros de veículos.
+static VIDRO_ELETRICO: Qualificacao = Qualificacao::new(r"(?i)vidro");
+
+/// Álcool/etanol (e não bebida alcoólica).
+static ETANOL: Qualificacao = Qualificacao::new(
+    r"(?i)etanol|[áa]lcool\s*(et[ií]l|anidro|hidratado|carburante|combust)|^\s*[áa]lcool\b",
+);
+
+/// Leites, bebidas e compostos lácteos.
+static LACTEO: Qualificacao =
+    Qualificacao::new(r"(?i)\b(leite|l[áa]cte|achocolat|iogurte|yogurt|beb\w*\.?\s*l[áa]c)");
 
 fn autopecas() -> Option<&'static str> {
     Some(
@@ -29,14 +55,14 @@ fn autopecas() -> Option<&'static str> {
 fn autopeca_qualificada(ncm: u64, descricao: &str) -> bool {
     let ex = |numeros: &[u32]| {
         numeros.iter().any(|&n| descricao_indica_ex(descricao, n))
-            || descricao_indica_uso_automotivo(descricao)
+            || USO_AUTOMOTIVO.indica(descricao)
     };
     match ncm {
         40169990 => ex(&[3, 5]),
         73201000 | 84139100 | 85365090 => ex(&[1]),
         84818099 => ex(&[1, 2]),
-        85011019 => descricao_indica_vidro_eletrico(descricao),
-        _ => descricao_indica_maquina_pesada(descricao),
+        85011019 => VIDRO_ELETRICO.indica(descricao),
+        _ => MAQUINA_PESADA.indica(descricao),
     }
 }
 
@@ -80,10 +106,11 @@ pub fn base_legal_de_incidencia_monofasica(
             "Incidência Monofásica - Lei nº 9.718/1998, Art. 4º, Inciso II (Óleo Diesel e suas correntes).",
         ),
 
-        // Gás Liquefeito de Petróleo (GLP) e Gás Liquefeito de Gás Natural (GLGN) (Art. 4º, III)
-        // Inclui o gás derivado de xisto/petróleo (2711.19.10) e o gás natural liquefeito (2711.11.00)
-        27111910 | 27111100 => Some(
-            "Incidência Monofásica - Lei nº 9.718/1998, Art. 4º, Inciso III (Gás Liquefeito de Petróleo - GLP / GLGN).",
+        // Gás Liquefeito de Petróleo (GLP), inclusive o derivado de gás natural (Art. 4º, III)
+        // GLP derivado de petróleo e de gás natural (2711.19.10). O gás natural liquefeito
+        // (GNL, 2711.11.00) não é GLP e não consta do dispositivo.
+        27111910 => Some(
+            "Incidência Monofásica - Lei nº 9.718/1998, Art. 4º, Inciso III (GLP derivado de petróleo e de gás natural).",
         ),
 
         // Querosene de Aviação (Lei nº 10.560/2002, Art. 2º)
@@ -99,7 +126,7 @@ pub fn base_legal_de_incidencia_monofasica(
         // Abrange álcool etílico desnaturalizado/não desnaturalizado com qualquer teor (posições 22.07 e 22.08)
         // O código 2208.90.00 também abriga aguardentes: exige descrição de álcool/etanol.
         ncm @ (22071000..=22072099 | 22089000)
-            if ncm != 22089000 || descricao_indica_etanol(descricao) =>
+            if ncm != 22089000 || ETANOL.indica(descricao) =>
         Some(
             "Incidência Monofásica - Lei nº 9.718/1998, Art. 5º (Etanol hidratado ou anidro, conforme redação da Lei Complementar nº 214/2025).",
         ),
@@ -157,7 +184,7 @@ pub fn base_legal_de_incidencia_monofasica(
         ),
 
         // 3002.90.99, exceto os inoculantes agrícolas (Lei nº 10.925/2004, art. 1º, VI).
-        30029099 if !descricao_indica_inoculante(descricao) => Some(
+        30029099 if !INOCULANTE.indica(descricao) => Some(
             "Incidência Monofásica - Lei nº 10.147/2000, Art. 1º, Inciso I, alínea 'a' (Outros produtos biológicos do código 3002.90.99).",
         ),
 
@@ -220,11 +247,13 @@ pub fn base_legal_de_incidencia_monofasica(
         // Os códigos abaixo bastam: águas (22.01, exceto 2201.90), refrigerantes (2202.10),
         // cerveja sem álcool (2202.91) e cerveja (22.03). Nos demais, exige a descrição.
         ncm @ 22010000..=22039999
-            if !descricao_indica_lacteo(descricao)
+            if !LACTEO.indica(descricao)
                 && match ncm {
-                    22019000..=22019999 => descricao_indica_agua(descricao),
+                    // Água mineral natural (Ex 01 e Ex 02): excetuada, tem Alíquota Zero.
+                    22011000 => !AGUA_MINERAL.indica(descricao) || AGUA_NAO_NATURAL.indica(descricao),
+                    22019000..=22019999 => AGUA.indica(descricao),
                     22029000..=22029099 | 22029900..=22029999 => {
-                        descricao_indica_bebida_fria(descricao)
+                        BEBIDA_FRIA.indica(descricao)
                     }
                     _ => true,
                 } =>
@@ -539,10 +568,11 @@ mod tests_incidencia_monofasica {
             "FALHA: GLP convencional (27111910) deve ser enquadrado como monofásico. Legislação: Lei nº 9.718/1998, Art. 4º, Inciso III."
         );
 
-        // Gás Liquefeito de Gás Natural - GLGN / GNL (NCM 2711.11.00)
-        assert!(
-            base_legal_de_incidencia_monofasica(27111100, "").is_some(),
-            "FALHA: GLGN (27111100) deve ser enquadrado como monofásico por equiparação de origem. Legislação: Lei nº 9.718/1998, Art. 4º, Inciso III."
+        // GNL (NCM 2711.11.00) é gás natural liquefeito, não GLP: fora do dispositivo.
+        assert_eq!(
+            base_legal_de_incidencia_monofasica(27111100, ""),
+            None,
+            "FALHA: GNL (27111100) não é GLP. Legislação: Lei nº 9.718/1998, Art. 4º, Inciso III."
         );
 
         // Gás Propano Liquefeito Isolado (NCM 2711.12.00) - Fora da regra geral de mistura GLP comercial

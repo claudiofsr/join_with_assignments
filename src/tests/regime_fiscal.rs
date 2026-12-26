@@ -125,3 +125,51 @@ fn embarcacoes_nao_tem_aliquota_zero_e_ortopedicos_tem() {
         (90213110, "Protese articular", true, false),
     ]);
 }
+
+#[test]
+fn gas_natural_liquefeito_nao_e_glp() {
+    conferir(&[
+        (27111910, "GLP a granel", false, true),
+        (27111100, "Gas natural liquefeito", false, false),
+    ]);
+}
+
+#[test]
+fn agua_mineral_natural_tem_aliquota_zero_e_nao_e_bebida_fria() {
+    conferir(&[
+        (22011000, "Agua mineral sem gas 500ml", true, false),
+        (22011000, "AGUA MIN. 20L", true, false),
+        (22011000, "Agua mineralizada artificialmente", false, true),
+        (22011000, "Agua mineral artificial", false, true),
+        (22011000, "Agua gaseificada", false, true),
+    ]);
+}
+
+#[test]
+fn livros_projetores_e_antiescaras() {
+    conferir(&[
+        (49019900, "Livro didatico", true, false),
+        (49019900, "Folheto promocional", false, false),
+        (90072090, "Projetor de cinema", true, false),
+        (90079200, "Lente para projetor", true, false),
+        (90079100, "Peca de camera", false, false),
+        (94049000, "Almofada antiescara", true, false),
+        (94049000, "Almofada decorativa", false, false),
+    ]);
+}
+
+#[test]
+fn equipamentos_assistivos_do_art_28_exigem_o_que_a_lei_descreve() {
+    // Cada par: o mesmo NCM com e sem a qualificação exigida pelo texto legal.
+    conferir(&[
+        (84716052, "Teclado adaptado", true, false),
+        (84716052, "Teclado USB comum", false, false),
+        (84716090, "Linha braille 40 celulas", true, false),
+        (84716090, "Leitor de cartoes", false, false),
+        (84701000, "Calculadora com sintetizador de voz", true, false),
+        (84701000, "Calculadora de mesa", false, false),
+        (90219019, "Neuroestimulador implantavel", true, false),
+        (90219019, "Implante generico", false, false),
+        (90219082, "", true, false),
+    ]);
+}

@@ -1,4 +1,8 @@
-use crate::{Arguments, Side::Left, ToLiteralListExpr, coluna};
+use crate::{
+    Arguments, JoinResult,
+    Side::{Left, Right},
+    ToLiteralListExpr, coluna,
+};
 
 use claudiofsr_lib::{
     CFOP_DE_EXPORTACAO, CFOP_VENDA_DE_IMOBILIZADO, CODIGO_DA_NATUREZA_BC, CST_CREDITO,
@@ -459,6 +463,122 @@ pub fn apply_filter(data_frame: DataFrame, args: &Arguments) -> PolarsResult<Dat
     } else {
         Ok(data_frame)
     }
+}
+
+//----------------------------------------------------------------------------//
+//                     Filtros das glosas (documentos e CFOP)                 //
+//----------------------------------------------------------------------------//
+
+/// CFOP de Armazenagem de mercadoria
+pub(crate) const CFOP_DE_ARMAZENAGEM: [i32; 10] =
+    [5905, 5907, 5923, 5934, 5949, 6905, 6907, 6923, 6934, 6949];
+
+/// CFOP de Industrialização por encomenda
+pub(crate) const CFOP_DE_INDUSTRIALIZACAO: [i32; 8] =
+    [1124, 1125, 2124, 2125, 5124, 5125, 6124, 6125];
+
+/// Naturezas cujo crédito não decorre de documento do mês: depreciação e amortização
+/// (09 a 11) e estoque de abertura (18).
+const NATUREZAS_SEM_DOCUMENTO_DO_MES: [u32; 4] = [9, 10, 11, 18];
+
+/// Checks if the tax regime (CRT) belongs to 'Simples Nacional' or MEI (1 or 4).
+///
+/// Código de Regime Tributário (CRT) igual a 1 ou 4 com direito a crédito
+///
+/// Returns a boolean Expression.
+pub(crate) fn optante_do_simples_nacional_ou_mei() -> JoinResult<Expr> {
+    let regime_tributario: &str = coluna(Right, "regime_tributario"); // "CRT : NF (Todos)"
+
+    // Verifica se o valor está na lista [1, 4]
+    Ok(coluna_em(regime_tributario, [1u32, 4])?)
+}
+
+/// CFOPs relacionados a Serviços de Armazenagem ou Industrialização por encomenda.
+///
+/// Estes serviços são insumos com direito a crédito das Contribuições
+/// e devem ser excluídos das glosas.
+pub(crate) fn expr_cfop_de_insumos(cfop: &str) -> PolarsResult<Expr> {
+    let valores: Vec<i32> = [
+        CFOP_DE_ARMAZENAGEM.as_slice(),
+        CFOP_DE_INDUSTRIALIZACAO.as_slice(),
+    ]
+    .concat();
+    let series: Series = valores.iter().collect();
+    let lista: Expr = series.to_list_expr()?;
+
+    Ok(col(cfop).is_not_null().and(col(cfop).is_in(lista, true)))
+}
+
+/// Expressão: o texto da coluna contém o padrão (regex) fornecido.
+pub(crate) fn contem(coluna: &str, padrao: &str) -> Expr {
+    col(coluna).str().contains(lit(padrao.to_string()), false)
+}
+
+/// O item pareado provém de uma NFe.
+pub(crate) fn origem_nfe() -> Expr {
+    contem(coluna(Right, "origem"), r"(?i)NFe")
+}
+
+/// A descrição do item ou a conta contábil contém o padrão (regex).
+pub(crate) fn item_ou_conta_contem(padrao: &str) -> Expr {
+    contem(coluna(Left, "item_desc"), padrao).or(contem(coluna(Left, "contabil"), padrao))
+}
+
+/// CFOP de entrada da EFD, interno ou interestadual, terminado em um dos `finais`.
+pub(crate) fn cfop_de_entrada_em(finais: &[u32]) -> PolarsResult<Expr> {
+    let cfops = finais.iter().flat_map(|&fim| [1000 + fim, 2000 + fim]);
+    coluna_em(coluna(Left, "cfop"), cfops)
+}
+
+/// CFOP de importação (3000 a 3999).
+pub(crate) fn operacao_de_importacao() -> Expr {
+    let cfop: &str = coluna(Left, "cfop");
+
+    col(cfop)
+        .gt_eq(lit(3000))
+        .and(col(cfop).lt(lit(4000)))
+        .fill_null(lit(false))
+}
+
+/// Aquisição de bens para revenda (natureza 01) ou utilizados como insumo (natureza 02).
+pub(crate) fn aquisicao_de_bens() -> PolarsResult<Expr> {
+    coluna_em(coluna(Left, "natureza"), [1u32, 2])
+}
+
+/// Devolução de vendas (natureza 12): o crédito não depende de aquisição de terceiro.
+pub(crate) fn devolucao_de_venda() -> PolarsResult<Expr> {
+    coluna_em(coluna(Left, "natureza"), [12u32])
+}
+
+/// Exclui devoluções de vendas e importações: restam as aquisições no País.
+pub(crate) fn aquisicao_no_pais() -> PolarsResult<Expr> {
+    Ok(devolucao_de_venda()?
+        .not()
+        .and(operacao_de_importacao().not()))
+}
+
+/// Crédito básico (CST 50 a 56) sobre bens adquiridos no mercado interno.
+pub(crate) fn credito_sobre_bens_no_mercado_interno() -> PolarsResult<Expr> {
+    Ok(operacoes_de_credito()?
+        .and(cst_50_a_56()?)
+        .and(aquisicao_de_bens()?)
+        .and(operacao_de_importacao().not()))
+}
+
+/// Data do documento: a da NFe pareada e, na falta dela, a declarada na EFD.
+pub(crate) fn data_do_documento() -> PolarsResult<Expr> {
+    let dia_emissao: &str = coluna(Right, "dia_emissao"); // "Dia da Emissão : NF Item (Todos)"
+    let data_emissao: &str = coluna(Left, "data_emissao"); // "Data da Emissão do Documento Fiscal"
+
+    let sem_documento_do_mes: Expr =
+        coluna_em(coluna(Left, "natureza"), NATUREZAS_SEM_DOCUMENTO_DO_MES)?;
+
+    Ok(coalesce(&[
+        col(dia_emissao),
+        when(sem_documento_do_mes.not())
+            .then(col(data_emissao))
+            .otherwise(lit(NULL)),
+    ]))
 }
 
 //----------------------------------------------------------------------------//

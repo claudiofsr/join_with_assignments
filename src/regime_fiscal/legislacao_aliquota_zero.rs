@@ -1,13 +1,14 @@
 //! Regras de Alíquota Zero de PIS e COFINS.
 //!
 //! Contempla as principais desonerações tributárias incidentes sobre a comercialização interna
-//! e a importação de bens e serviços no Brasil, vigentes em novembro de 2026, amparadas pelas seguintes normas:
+//! e a importação de bens e serviços no Brasil, vigentes em dezembro de 2026, amparadas pelas seguintes normas:
 //! - Decreto nº 6.426/2008 (Reduz a zero as alíquotas de produtos químicos e farmacêuticos relacionados)
 //! - Lei nº 10.925/2004 (Desonerações de fertilizantes, sementes, leite, queijos, carnes, farinhas e produtos da cesta básica)
 //! - Lei nº 10.865/2004 (Alíquota zero para produtos hortícolas, frutas, ovos, sêmens, aeronaves e embarcações)
 //! - Lei nº 13.097/2015 (Desoneração de partes de aerogeradores e pneumáticos para bicicletas)
 //! - Lei nº 11.945/2009 (Conversão de suspensão em alíquota zero no regime de Drawback Integrado)
 //! - Lei nº 12.649/2012 (Desoneração de tecnologias assistivas e acessibilidade para pessoas com deficiência)
+//! - Lei nº 12.715/2012, art. 76 (Águas minerais naturais, 2201.10.00 Ex 01 e Ex 02)
 //!
 //! **Nota de Transição Constitucional (Reforma Tributária):**
 //! Este regime de desonerações vigora até 31/12/2026, sendo integralmente substituído pela
@@ -24,11 +25,9 @@
 //! Este módulo identifica o enquadramento apenas pelo NCM e pela descrição; o efeito sobre o
 //! crédito do adquirente é tratado na Situação 03 (`glosar_base_de_calculo`).
 
-use crate::regime_fiscal::{
-    descricao_indica_ave, descricao_indica_defensivo_agricola, descricao_indica_domissanitario,
-    descricao_indica_ex, descricao_indica_inoculante, descricao_indica_ovino_ou_caprino,
-    descricao_indica_pao_comum, descricao_indica_sabao_de_toucador,
-    descricao_indica_semen_ou_embriao, descricao_indica_uso_veterinario,
+use crate::regime_fiscal::qualificacoes::{
+    AGUA_MINERAL, AGUA_NAO_NATURAL, INOCULANTE, Qualificacao, descricao_indica_ex,
+    descricao_indica_sabao_de_toucador,
 };
 use regex::Regex;
 use std::sync::LazyLock;
@@ -65,6 +64,53 @@ const NCMS_EXCLUSIVOS_SEMEADURA: &[u64] = &[
 // ============================================================================
 // EXPRESSÕES REGULARES PARA QUALIFICAÇÃO TEXTUAL (VALIDAÇÃO QUALITATIVA)
 // ============================================================================
+
+/// Uso veterinário (excetuado dos fertilizantes do Capítulo 31).
+static USO_VETERINARIO: Qualificacao = Qualificacao::new(r"(?i)veterin[áa]ri");
+
+/// Defensivo agropecuário (posição 38.08).
+static DEFENSIVO_AGRICOLA: Qualificacao = Qualificacao::new(
+    r"(?i)herbicida|fungicida|inseticida|acaricida|nematicida|formicida|defensivo|agrot[óo]xico|glifosato|atrazina|mancozeb|2,4[- ]?d\b",
+);
+
+/// Saneante de uso doméstico: não é defensivo agropecuário.
+static DOMISSANITARIO: Qualificacao = Qualificacao::new(
+    r"(?i)desinfetante|sanitizante|domissanit|dom[ée]stic|repelente|barata|mosquito",
+);
+
+/// Pão comum e pré-mistura para pão comum.
+static PAO_COMUM: Qualificacao = Qualificacao::new(r"(?i)p[ãa]o\s*(comum|franc[êe]s|de\s*sal)");
+
+/// Carne de aves.
+static AVE: Qualificacao = Qualificacao::new(r"(?i)\b(frango|galinha|galo|aves?)\b");
+
+/// Ovinos e caprinos.
+static OVINO_OU_CAPRINO: Qualificacao =
+    Qualificacao::new(r"(?i)\b(ovin|caprin|cordeiro|carneiro|cabrit|borrego)");
+
+/// Sêmens e embriões.
+static SEMEN_OU_EMBRIAO: Qualificacao = Qualificacao::new(r"(?i)\bs[êe]m[ea]ns?\b|embri[ãaõo]");
+
+/// Livros (art. 2º da Lei nº 10.753/2003).
+static LIVRO: Qualificacao = Qualificacao::new(r"(?i)\blivros?\b|enciclop[ée]dia|dicion[áa]rio");
+
+/// Almofadas antiescaras.
+static ANTIESCARA: Qualificacao = Qualificacao::new(r"(?i)anti[- ]?escara");
+
+/// Sintetizador de voz.
+static SINTETIZADOR_DE_VOZ: Qualificacao = Qualificacao::new(r"(?i)sintetizad|\bvoz\b|falante");
+
+/// Recurso em braile.
+static BRAILE: Qualificacao = Qualificacao::new(r"(?i)brail{1,2}e");
+
+/// Adaptação para pessoas com deficiência.
+static ADAPTADO: Qualificacao = Qualificacao::new(r"(?i)brail{1,2}e|adaptad|defici[êe]n|acionador");
+
+/// Lupa eletrônica.
+static LUPA_ELETRONICA: Qualificacao = Qualificacao::new(r"(?i)\blupa\b");
+
+/// Neuroestimulador (tremor essencial e doença de Parkinson).
+static NEUROESTIMULADOR: Qualificacao = Qualificacao::new(r"(?i)neuro[- ]?estimulad");
 
 static RE_SEMENTE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)Semente|Muda|Semeadura|P/\s*Seme|Sementes|Matriz|Estaca|Porta-enxerto")
@@ -163,17 +209,14 @@ pub fn base_legal_de_aliquota_zero(codigo_ncm: u64, descricao: &str) -> Option<&
         // Inciso I - adubos ou fertilizantes classificados no Capítulo 31, exceto os produtos de uso veterinário,
         // da Tabela de Incidência do Imposto sobre Produtos Industrializados - TIPI,
         // aprovada pelo Decreto nº 4.542, de 26 de dezembro de 2002, e suas matérias-primas;
-        31000000..=31999999 if !descricao_indica_uso_veterinario(descricao) => {
-            lei_10925_art01_inciso01()
-        }
+        31000000..=31999999 if !USO_VETERINARIO.indica(descricao) => lei_10925_art01_inciso01(),
 
         // Posição 38.08 - Defensivos Agropecuários (Fungicidas, Herbicidas, Inseticidas) e matérias-primas
         // Base Legal: Lei nº 10.925/2004, Art. 1º, Inciso II.
         // Inciso II - defensivos agropecuários classificados na posição 38.08 da TIPI e suas matérias-primas;
         // A posição 38.08 também abriga saneantes: exige a descrição de defensivo agropecuário.
         38080000..=38089999 | 27075000
-            if descricao_indica_defensivo_agricola(descricao)
-                && !descricao_indica_domissanitario(descricao) =>
+            if DEFENSIVO_AGRICOLA.indica(descricao) && !DOMISSANITARIO.indica(descricao) =>
         {
             lei_10925_art01_inciso02()
         }
@@ -198,7 +241,7 @@ pub fn base_legal_de_aliquota_zero(codigo_ncm: u64, descricao: &str) -> Option<&
         // Base Legal: Lei nº 10.925/2004, Art. 1º, Inciso VI (NCM 3002.90.99 ou 3002.49.99).
         // Inciso VI - inoculantes agrícolas produzidos a partir de bactérias fixadoras de nitrogênio,
         // classificados no código 3002.90.99 da TIPI;
-        30024999 | 30029099 if descricao_indica_inoculante(descricao) => lei_10925_art01_inciso06(),
+        30024999 | 30029099 if INOCULANTE.indica(descricao) => lei_10925_art01_inciso06(),
 
         // Vacinas de uso veterinário (Posição 30.02)
         // Base Legal: Lei nº 10.925/2004, Art. 1º, Inciso VII.
@@ -270,7 +313,7 @@ pub fn base_legal_de_aliquota_zero(codigo_ncm: u64, descricao: &str) -> Option<&
         // nos códigos 1901.20.00 Ex 01 e 1905.90.90 Ex 01 da Tipi.
         // Somente o Ex 01 (pão comum e suas pré-misturas).
         19012000..=19012099 | 19059090
-            if descricao_indica_pao_comum(descricao) || descricao_indica_ex(descricao, 1) =>
+            if PAO_COMUM.indica(descricao) || descricao_indica_ex(descricao, 1) =>
         {
             lei_10925_art01_inciso16()
         }
@@ -305,7 +348,7 @@ pub fn base_legal_de_aliquota_zero(codigo_ncm: u64, descricao: &str) -> Option<&
         | 2063000 => lei_10925_art01_inciso19b(),
 
         // No código 0210.99.00, somente a carne de frango.
-        2109900 if descricao_indica_ave(descricao) => lei_10925_art01_inciso19b(),
+        2109900 if AVE.indica(descricao) => lei_10925_art01_inciso19b(),
 
         // Carnes ovinas, caprinas e miudezas (Posição 02.04)
         // Base Legal: Lei nº 10.925/2004, Art. 1º, Inciso XIX, alínea "c" (Faixas de 7 dígitos).
@@ -315,7 +358,7 @@ pub fn base_legal_de_aliquota_zero(codigo_ncm: u64, descricao: &str) -> Option<&
         2040000..=2049999 => lei_10925_art01_inciso19c(),
 
         // No código 0206.80.00, somente miudezas de ovinos e caprinos.
-        2068000 if descricao_indica_ovino_ou_caprino(descricao) => lei_10925_art01_inciso19c(),
+        2068000 if OVINO_OU_CAPRINO.indica(descricao) => lei_10925_art01_inciso19c(),
 
         // Peixes frescos ou resfriados (Posição 03.02 - Faixas de 7 dígitos)
         // Base Legal: Lei nº 10.925/2004, Art. 1º, Inciso XX, alínea "a".
@@ -377,9 +420,7 @@ pub fn base_legal_de_aliquota_zero(codigo_ncm: u64, descricao: &str) -> Option<&
         // Sêmens e embriões para reprodução animal (Posição 05.11)
         // Base Legal: Lei nº 10.865/2004, Art. 28, Inciso V (Faixas de 7 dígitos).
         // Inciso XI - semens e embriões da posição 05.11, da NCM.
-        5110000..=5119999 if descricao_indica_semen_ou_embriao(descricao) => {
-            lei_10865_art28_inciso05()
-        }
+        5110000..=5119999 if SEMEN_OU_EMBRIAO.indica(descricao) => lei_10865_art28_inciso05(),
 
         // Preparações compostas não alcoólicas - Concentrados (NCM 2106.90.10 Ex 01)
         // Base Legal: Lei nº 10.865/2004, Art. 28, Inciso VII.
@@ -403,6 +444,31 @@ pub fn base_legal_de_aliquota_zero(codigo_ncm: u64, descricao: &str) -> Option<&
         // sobre as receitas de venda dos produtos classificados nos códigos 4011.50.00 e 4013.20.00 da Tipi.
         40115000 | 40132000 => lei_13097_art147_bicicletas(),
 
+        // Água mineral natural (2201.10.00, Ex 01 e Ex 02): Lei nº 12.715/2012, art. 76.
+        // Excetuada das bebidas frias pelo art. 14, II, da Lei nº 13.097/2015.
+        22011000 if agua_mineral_natural(descricao) => lei_12715_art76_agua_mineral(),
+
+        // Livros: Lei nº 10.865/2004, art. 28, VI.
+        49011000..=49019999 if LIVRO.indica(descricao) => lei_10865_art28_inciso06(),
+
+        // Almofadas antiescaras (Capítulos 39, 40, 63 e 94): art. 28, XVII.
+        39000000..=40999999 | 63000000..=63999999 | 94000000..=94999999
+            if ANTIESCARA.indica(descricao) =>
+        {
+            lei_10865_art28_inciso17()
+        }
+
+        // Projetores cinematográficos (9007.2) e suas partes (9007.92): art. 28, XXI.
+        90072000..=90072999 | 90079200 => lei_10865_art28_inciso21(),
+
+        // Equipamentos assistivos cujo texto legal exige mais que o NCM: art. 28, XXII a XXXV.
+        84690039 | 84701000 | 84716052 | 84716053 | 84716090 | 84719014 | 84721000 | 85258019
+        | 90189099 | 90219019 | 90219091 | 90219099
+            if equipamento_assistivo(codigo_ncm, descricao) =>
+        {
+            lei_12649_necessidades_especiais()
+        }
+
         // Tecnologias assistivas, cadeiras de rodas e próteses
         // Base Legal: Lei nº 10.865/2004, Art. 8º, § 12 (conforme alteração da Lei nº 12.649/2012).
         // Inciso XVIII - produtos classificados na posição 87.13 da Nomenclatura Comum do Mercosul - NCM;
@@ -414,7 +480,9 @@ pub fn base_legal_de_aliquota_zero(codigo_ncm: u64, descricao: &str) -> Option<&
         | 87130000..=87139999
         | 90211000..=90211099
         | 90213000..=90213999
-        | 90214000 => lei_12649_necessidades_especiais(),
+        | 90214000
+        | 90219082
+        | 90219092 => lei_12649_necessidades_especiais(),
 
         // Compostos químicos orgânicos de uso farmacêutico (Capítulo 29)
         // Base Legal: Decreto nº 6.426/2008, Art. 1º, Inciso I e II.
@@ -423,6 +491,24 @@ pub fn base_legal_de_aliquota_zero(codigo_ncm: u64, descricao: &str) -> Option<&
         29000000..=29999999 => decreto_6426_art01(descricao),
 
         _ => None,
+    }
+}
+
+/// Água mineral natural, e não água adicionada de sais ou mineralizada artificialmente.
+fn agua_mineral_natural(descricao: &str) -> bool {
+    AGUA_MINERAL.indica(descricao) && !AGUA_NAO_NATURAL.indica(descricao)
+}
+
+/// Qualificação exigida pelo texto legal para cada código do art. 28, XXIII a XXXV.
+fn equipamento_assistivo(ncm: u64, descricao: &str) -> bool {
+    let ex_01 = || descricao_indica_ex(descricao, 1);
+    match ncm {
+        84690039 => ex_01(),
+        84701000 | 84719014 => SINTETIZADOR_DE_VOZ.indica(descricao) || ex_01(),
+        84716052 | 84716053 => ADAPTADO.indica(descricao),
+        84716090 | 84721000 => BRAILE.indica(descricao) || ex_01(),
+        85258019 => LUPA_ELETRONICA.indica(descricao) || ex_01(),
+        _ => NEUROESTIMULADOR.indica(descricao),
     }
 }
 
@@ -835,6 +921,30 @@ fn lei_10925_art01_inciso28() -> Option<&'static str> {
     )
 }
 
+/// **Base Legal:** Lei nº 12.715/2012, art. 76 (revogado pela LC nº 214/2025 a partir de 2027).
+fn lei_12715_art76_agua_mineral() -> Option<&'static str> {
+    Some(
+        "Alíquota Zero - Lei nº 12.715/2012, Art. 76 (Águas Minerais Naturais - Ex 01 e Ex 02 do Código 2201.10.00).",
+    )
+}
+
+/// **Base Legal:** Lei nº 10.865/2004, art. 28, VI.
+fn lei_10865_art28_inciso06() -> Option<&'static str> {
+    Some("Alíquota Zero - Lei nº 10.865/2004, Art. 28, VI (Livros - Lei nº 10.753/2003, Art. 2º).")
+}
+
+/// **Base Legal:** Lei nº 10.865/2004, art. 28, XVII.
+fn lei_10865_art28_inciso17() -> Option<&'static str> {
+    Some("Alíquota Zero - Lei nº 10.865/2004, Art. 28, XVII (Almofadas Antiescaras).")
+}
+
+/// **Base Legal:** Lei nº 10.865/2004, art. 28, XXI.
+fn lei_10865_art28_inciso21() -> Option<&'static str> {
+    Some(
+        "Alíquota Zero - Lei nº 10.865/2004, Art. 28, XXI (Projetores Cinematográficos, suas Partes e Acessórios).",
+    )
+}
+
 /// Valida e enquadra produtos químicos especiais listados.
 ///
 /// **Base Legal:** Decreto nº 6.426/2008, Art. 1º, Inciso I e II.
@@ -891,7 +1001,7 @@ fn lei_13097_art01_aerogeradores(descricao: &str) -> Option<&'static str> {
 /// > "Art. 147. Ficam reduzidas a zero as alíquotas das contribuições para PIS/Pasep e Cofins incidentes sobre as receitas de venda dos produtos classificados nos códigos 4011.50.00 e 4013.20.00 da Tipi."
 fn lei_13097_art147_bicicletas() -> Option<&'static str> {
     Some(
-        "Alíquota Zero - Lei nº 13.097/2015, Art. 147 (Pneumáticos e Câmaras de ar de Borracha para Bicicletas).",
+        "Alíquota Zero - Lei nº 13.097/2015, Art. 147 (Pneus e Câmaras de ar de Bicicleta, somente se industrializados na Zona Franca de Manaus; IN RFB nº 2.121/2022, Art. 102).",
     )
 }
 
