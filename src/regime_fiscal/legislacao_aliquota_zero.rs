@@ -24,6 +24,12 @@
 //! Este módulo identifica o enquadramento apenas pelo NCM e pela descrição; o efeito sobre o
 //! crédito do adquirente é tratado na Situação 03 (`glosar_base_de_calculo`).
 
+use crate::regime_fiscal::{
+    descricao_indica_ave, descricao_indica_defensivo_agricola, descricao_indica_domissanitario,
+    descricao_indica_ex, descricao_indica_inoculante, descricao_indica_ovino_ou_caprino,
+    descricao_indica_pao_comum, descricao_indica_sabao_de_toucador,
+    descricao_indica_semen_ou_embriao, descricao_indica_uso_veterinario,
+};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -65,9 +71,8 @@ static RE_SEMENTE: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap()
 });
 
-static RE_CORRETIVO: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)Corretivo|Calc[áa]rio|Gesso|Filito|Enxofre|Mineral").unwrap()
-});
+static RE_CORRETIVO: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)Corretivo|Calc[áa]rio|Gesso\s*Agr|Filito").unwrap());
 
 static RE_QUEIJOS_TRIB: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -117,7 +122,6 @@ static RE_AEROGERADORES: LazyLock<Regex> =
 
 static RE_PA_EOLICA: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\bP[áa]s?\s+E[óo]lic").unwrap());
-static RE_EX_01: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)Ex\s*0?1").unwrap());
 static RE_DRAWBACK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)Drawback").unwrap());
 
 // ============================================================================
@@ -159,12 +163,20 @@ pub fn base_legal_de_aliquota_zero(codigo_ncm: u64, descricao: &str) -> Option<&
         // Inciso I - adubos ou fertilizantes classificados no Capítulo 31, exceto os produtos de uso veterinário,
         // da Tabela de Incidência do Imposto sobre Produtos Industrializados - TIPI,
         // aprovada pelo Decreto nº 4.542, de 26 de dezembro de 2002, e suas matérias-primas;
-        31000000..=31999999 => lei_10925_art01_inciso01(),
+        31000000..=31999999 if !descricao_indica_uso_veterinario(descricao) => {
+            lei_10925_art01_inciso01()
+        }
 
         // Posição 38.08 - Defensivos Agropecuários (Fungicidas, Herbicidas, Inseticidas) e matérias-primas
         // Base Legal: Lei nº 10.925/2004, Art. 1º, Inciso II.
         // Inciso II - defensivos agropecuários classificados na posição 38.08 da TIPI e suas matérias-primas;
-        38080000..=38089999 | 27075000 => lei_10925_art01_inciso02(),
+        // A posição 38.08 também abriga saneantes: exige a descrição de defensivo agropecuário.
+        38080000..=38089999 | 27075000
+            if descricao_indica_defensivo_agricola(descricao)
+                && !descricao_indica_domissanitario(descricao) =>
+        {
+            lei_10925_art01_inciso02()
+        }
 
         // Sementes (exclusivas ou Posição 12.09) e Mudas/Plantas (Posições 06.01 e 06.02)
         // Base Legal: Lei nº 10.925/2004, Art. 1º, Inciso III (alinhada à Lei de Sementes nº 10.711/2003).
@@ -186,12 +198,13 @@ pub fn base_legal_de_aliquota_zero(codigo_ncm: u64, descricao: &str) -> Option<&
         // Base Legal: Lei nº 10.925/2004, Art. 1º, Inciso VI (NCM 3002.90.99 ou 3002.49.99).
         // Inciso VI - inoculantes agrícolas produzidos a partir de bactérias fixadoras de nitrogênio,
         // classificados no código 3002.90.99 da TIPI;
-        30024999 | 30029099 => lei_10925_art01_inciso06(),
+        30024999 | 30029099 if descricao_indica_inoculante(descricao) => lei_10925_art01_inciso06(),
 
         // Vacinas de uso veterinário (Posição 30.02)
         // Base Legal: Lei nº 10.925/2004, Art. 1º, Inciso VII.
         // Inciso VII - produtos classificados no Código 3002.30 da TIPI;
-        30024200 | 30023000..=30023099 => lei_10925_art01_inciso07(),
+        // Subposição 3002.42 (antiga 3002.30).
+        30024200..=30024299 | 30023000..=30023099 => lei_10925_art01_inciso07(),
 
         // Pintos de um dia (NCM 0105.11)
         // Base Legal: Lei nº 10.925/2004, Art. 1º, Inciso X.
@@ -255,7 +268,12 @@ pub fn base_legal_de_aliquota_zero(codigo_ncm: u64, descricao: &str) -> Option<&
         // Base Legal: Lei nº 10.925/2004, Art. 1º, Inciso XVI.
         // Inciso XVI - pré-misturas próprias para fabricação de pão comum e pão comum classificados, respectivamente,
         // nos códigos 1901.20.00 Ex 01 e 1905.90.90 Ex 01 da Tipi.
-        19012000..=19012099 | 19059090 => lei_10925_art01_inciso16(),
+        // Somente o Ex 01 (pão comum e suas pré-misturas).
+        19012000..=19012099 | 19059090
+            if descricao_indica_pao_comum(descricao) || descricao_indica_ex(descricao, 1) =>
+        {
+            lei_10925_art01_inciso16()
+        }
 
         // Massas alimentícias secas ou frescas (Posição 19.02)
         // Base Legal: Lei nº 10.925/2004, Art. 1º, Inciso  XVIII.
@@ -284,15 +302,20 @@ pub fn base_legal_de_aliquota_zero(codigo_ncm: u64, descricao: &str) -> Option<&
         | 2070000..=2079999
         | 2090000..=2099999
         | 2101100..=2101999
-        | 2063000
-        | 2109900 => lei_10925_art01_inciso19b(),
+        | 2063000 => lei_10925_art01_inciso19b(),
+
+        // No código 0210.99.00, somente a carne de frango.
+        2109900 if descricao_indica_ave(descricao) => lei_10925_art01_inciso19b(),
 
         // Carnes ovinas, caprinas e miudezas (Posição 02.04)
         // Base Legal: Lei nº 10.925/2004, Art. 1º, Inciso XIX, alínea "c" (Faixas de 7 dígitos).
         // Inciso XIX - carnes bovina, suína, ovina, caprina e de aves e produtos de origem animal
         // classificados nos seguintes códigos da Tipi: c) 02.04 e miudezas comestíveis de ovinos e
         // caprinos classificadas no código 0206.80.00;
-        2040000..=2049999 | 2068000 => lei_10925_art01_inciso19c(),
+        2040000..=2049999 => lei_10925_art01_inciso19c(),
+
+        // No código 0206.80.00, somente miudezas de ovinos e caprinos.
+        2068000 if descricao_indica_ovino_ou_caprino(descricao) => lei_10925_art01_inciso19c(),
 
         // Peixes frescos ou resfriados (Posição 03.02 - Faixas de 7 dígitos)
         // Base Legal: Lei nº 10.925/2004, Art. 1º, Inciso XX, alínea "a".
@@ -333,7 +356,7 @@ pub fn base_legal_de_aliquota_zero(codigo_ncm: u64, descricao: &str) -> Option<&
         // Sabões de toucador (NCM 3401.11.90 Ex 01)
         // Base Legal: Lei nº 10.925/2004, Art. 1º, Inciso XXVI.
         // Inciso XXVI - sabões de toucador classificados no código 3401.11.90 Ex 01 da Tipi;
-        34011190 => lei_10925_art01_inciso26(),
+        34011190 if descricao_indica_sabao_de_toucador(descricao) => lei_10925_art01_inciso26(),
 
         // Produtos para higiene bucal (Posição 33.06)
         // Base Legal: Lei nº 10.925/2004, Art. 1º, Inciso XXVII.
@@ -354,7 +377,9 @@ pub fn base_legal_de_aliquota_zero(codigo_ncm: u64, descricao: &str) -> Option<&
         // Sêmens e embriões para reprodução animal (Posição 05.11)
         // Base Legal: Lei nº 10.865/2004, Art. 28, Inciso V (Faixas de 7 dígitos).
         // Inciso XI - semens e embriões da posição 05.11, da NCM.
-        5110000..=5119999 => lei_10865_art28_inciso05(),
+        5110000..=5119999 if descricao_indica_semen_ou_embriao(descricao) => {
+            lei_10865_art28_inciso05()
+        }
 
         // Preparações compostas não alcoólicas - Concentrados (NCM 2106.90.10 Ex 01)
         // Base Legal: Lei nº 10.865/2004, Art. 28, Inciso VII.
@@ -366,13 +391,6 @@ pub fn base_legal_de_aliquota_zero(codigo_ncm: u64, descricao: &str) -> Option<&
         // Base Legal: Lei nº 10.865/2004, Art. 28, Inciso IV.
         // Inciso VI - aeronaves, classificadas na posição 88.02 da NCM;
         88020000..=88029999 => lei_10865_art28_inciso04(),
-
-        // Embarcações comerciais ou cargueiras vinculadas ao REB (Capítulo 89)
-        // Base Legal: Lei nº 10.865/2004, Art. 28, Inciso X.
-        // Inciso I - materiais e equipamentos, inclusive partes, peças e componentes,
-        // destinados ao emprego na construção, conservação, modernização, conversão ou reparo de
-        // embarcações registradas ou pré-registradas no Registro Especial Brasileiro;
-        89010000..=89089999 => lei_10865_art28_inciso10(),
 
         // Partes para aerogeradores de energia eólica (NCM 8503.00.90 Ex 01)
         // Base Legal: Lei nº 13.097/2015, Art. 1º.
@@ -390,9 +408,13 @@ pub fn base_legal_de_aliquota_zero(codigo_ncm: u64, descricao: &str) -> Option<&
         // Inciso XVIII - produtos classificados na posição 87.13 da Nomenclatura Comum do Mercosul - NCM;
         // Inciso XIX - artigos e aparelhos ortopédicos ou para fraturas classificados no código 90.21.10 da NCM;
         // Inciso XX - artigos e aparelhos de próteses classificados no código 90.21.3 da NCM;
-        84433222 | 87142000 | 90213980 | 90214000 | 87130000..=87139999 => {
-            lei_12649_necessidades_especiais()
-        }
+        // Art. 28, XV (artigos ortopédicos, 90.21.10) e XVI (próteses, 90.21.3).
+        84433222
+        | 87142000
+        | 87130000..=87139999
+        | 90211000..=90211099
+        | 90213000..=90213999
+        | 90214000 => lei_12649_necessidades_especiais(),
 
         // Compostos químicos orgânicos de uso farmacêutico (Capítulo 29)
         // Base Legal: Decreto nº 6.426/2008, Art. 1º, Inciso I e II.
@@ -926,25 +948,13 @@ fn lei_10865_art28_inciso05() -> Option<&'static str> {
 /// **Norma Transcrita:**
 /// > "Inciso XIII – preparações compostas não-alcoólicas, classificadas no código 2106.90.10 Ex 01 da Tipi, destinadas à elaboração de bebidas pelas pessoas jurídicas industriais..."
 fn lei_10865_art28_inciso07(descricao: &str) -> Option<&'static str> {
-    if RE_EX_01.is_match(descricao) {
+    if descricao_indica_ex(descricao, 1) {
         Some(
             "Alíquota Zero - Lei nº 10.865/2004, Art. 28, Inciso VII (Preparações Compostas Não-Alcoólicas - Ex 01 da Posição 2106.90.10).",
         )
     } else {
         None
     }
-}
-
-/// Fornece o enquadramento de peças de estaleiro e insumos navais de embarcações do REB.
-///
-/// **Base Legal:** Lei nº 10.865, de 30 de abril de 2004, Art. 28, Inciso X.
-///
-/// **Norma Transcrita:**
-/// > "Inciso I - materiais e equipamentos, inclusive partes, peças e componentes, destinados ao emprego na construção, conservação, modernização, conversão ou reparo de embarcações registradas ou pré-registradas no Registro Especial Brasileiro;"
-fn lei_10865_art28_inciso10() -> Option<&'static str> {
-    Some(
-        "Alíquota Zero - Lei nº 10.865/2004, Art. 28, Inciso X (Materiais e Equipamentos para Emprego em Embarcações do REB).",
-    )
 }
 
 /// Fornece o enquadramento de cadeiras de rodas, aparelhos e soluções para fins assistivos a pessoas com necessidades especiais.
@@ -982,7 +992,7 @@ mod tests_aliquota_zero {
 
         // Posição 38.08 - Defensivos Agrícolas
         assert!(
-            base_legal_de_aliquota_zero(38089111, "").is_some(),
+            base_legal_de_aliquota_zero(38089111, "Herbicida Glifosato").is_some(),
             "FALHA: Defensivo Agrícola (38089111) deve possuir Alíquota Zero. Lei nº 10.925/2004, Art. 1º, Inciso II."
         );
 
@@ -1242,11 +1252,8 @@ mod tests_aliquota_zero {
             "FALHA: Drones (88061000) não constam do Art. 28, IV, da Lei nº 10.865/2004 (somente a posição 88.02)."
         );
 
-        // Navios e Embarcações (NCM 8901.20.00)
-        assert!(
-            base_legal_de_aliquota_zero(89012000, "").is_some(),
-            "FALHA: Embarcações (89012000) devem possuir Alíquota Zero. Lei nº 10.865/2004, Art. 28, Inciso X."
-        );
+        // Navios e Embarcações (NCM 8901.20.00): o Art. 28, X, trata de materiais, não de navios.
+        assert_eq!(base_legal_de_aliquota_zero(89012000, ""), None);
     }
 
     #[test]

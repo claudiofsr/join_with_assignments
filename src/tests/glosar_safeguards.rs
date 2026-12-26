@@ -203,3 +203,22 @@ fn aplicar_situacao_preserva_mensagem_anterior_e_demais_linhas() -> JoinResult<(
     );
     Ok(())
 }
+
+#[test]
+fn literais_de_mensagem_tem_no_maximo_75_caracteres() {
+    let fonte = include_str!("../glosar_base_de_calculo.rs");
+
+    let longas: Vec<(usize, &str)> = fonte
+        .lines()
+        .enumerate()
+        .filter(|(_, linha)| linha.trim_start().starts_with('"') || linha.contains("lit(\""))
+        .filter_map(|(numero, linha)| {
+            let inicio = linha.find('"')? + 1;
+            let fim = linha.rfind('"')?;
+            linha.get(inicio..fim).map(|texto| (numero + 1, texto))
+        })
+        .filter(|(_, texto)| texto.chars().count() > 75)
+        .collect();
+
+    assert!(longas.is_empty(), "literais longos: {longas:#?}");
+}

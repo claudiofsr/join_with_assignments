@@ -12,36 +12,32 @@
 //! - Medida Provisória nº 2.158-35/2001, Art. 43 (Motocicletas)
 //! - Lei nº 13.097/2015, Art. 14 (Bebidas Frias) e Art. 147 (Incentivo a Bicicletas)
 
-/// Verifica se a descrição indica o "Ex" tarifário `numero` (ex.: "Ex 02", "EX-2", "ex.02").
-///
-/// Os "Ex" não fazem parte do código NCM: só podem ser inferidos pela descrição do item.
-/// O "ex" deve iniciar uma palavra (evita "complex 02") e o número deve ser exatamente `numero`.
-fn descricao_indica_ex(descricao: &str, numero: u32) -> bool {
-    let minusculas: String = descricao.to_lowercase();
-    let bytes = minusculas.as_bytes();
-    let mut inicio_da_busca: usize = 0;
+use crate::regime_fiscal::{
+    descricao_indica_agua, descricao_indica_bebida_fria, descricao_indica_etanol,
+    descricao_indica_ex, descricao_indica_inoculante, descricao_indica_lacteo,
+    descricao_indica_maquina_pesada, descricao_indica_sabao_de_toucador,
+    descricao_indica_uso_automotivo, descricao_indica_vidro_eletrico,
+};
 
-    while let Some(posicao) = minusculas[inicio_da_busca..].find("ex") {
-        let posicao_do_ex = inicio_da_busca + posicao;
-        let apos_o_ex = posicao_do_ex + 2;
+fn autopecas() -> Option<&'static str> {
+    Some(
+        "Incidência Monofásica - Lei nº 10.485/2002, Art. 3º (Autopeças Relacionadas nos Anexos I e II).",
+    )
+}
 
-        let inicia_palavra =
-            posicao_do_ex == 0 || !bytes[posicao_do_ex - 1].is_ascii_alphanumeric();
-
-        let digitos: String = minusculas[apos_o_ex..]
-            .chars()
-            .skip_while(|c| matches!(c, ' ' | '.' | '-' | '_' | ':'))
-            .take_while(char::is_ascii_digit)
-            .collect();
-
-        if inicia_palavra && digitos.parse::<u32>() == Ok(numero) {
-            return true;
-        }
-
-        inicio_da_busca = apos_o_ex;
+/// A descrição satisfaz a qualificação ("Ex" ou destinação) do item dos Anexos I e II?
+fn autopeca_qualificada(ncm: u64, descricao: &str) -> bool {
+    let ex = |numeros: &[u32]| {
+        numeros.iter().any(|&n| descricao_indica_ex(descricao, n))
+            || descricao_indica_uso_automotivo(descricao)
+    };
+    match ncm {
+        40169990 => ex(&[3, 5]),
+        73201000 | 84139100 | 85365090 => ex(&[1]),
+        84818099 => ex(&[1, 2]),
+        85011019 => descricao_indica_vidro_eletrico(descricao),
+        _ => descricao_indica_maquina_pesada(descricao),
     }
-
-    false
 }
 
 /// Avalia o código NCM, retornando a fundamentação legal e descrição da regra monofásica correspondente.
@@ -101,7 +97,10 @@ pub fn base_legal_de_incidencia_monofasica(
 
         // Álcool/Etanol, inclusive para fins carburantes (Art. 5º - Redação dada pela LC nº 214/2025)
         // Abrange álcool etílico desnaturalizado/não desnaturalizado com qualquer teor (posições 22.07 e 22.08)
-        22071000..=22072099 | 22089000 => Some(
+        // O código 2208.90.00 também abriga aguardentes: exige descrição de álcool/etanol.
+        ncm @ (22071000..=22072099 | 22089000)
+            if ncm != 22089000 || descricao_indica_etanol(descricao) =>
+        Some(
             "Incidência Monofásica - Lei nº 9.718/1998, Art. 5º (Etanol hidratado ou anidro, conforme redação da Lei Complementar nº 214/2025).",
         ),
 
@@ -129,14 +128,13 @@ pub fn base_legal_de_incidencia_monofasica(
         | 30021300            // Anticorpos monoclonais
         | 30021411..=30021490 // Produtos imunológicos misturados
         | 30021511..=30021590 // Produtos imunológicos não misturados
-        // Vacinas antigas (itens 3002.20.1 e 3002.20.2) e novas (subposições 3002.41 e 3002.42)
+        // Vacinas humanas: antigos itens 3002.20.1 e 3002.20.2, atual subposição 3002.41.
+        // As veterinárias (3002.42) não constam do art. 1º: têm Alíquota Zero.
         | 30022010..=30022029
         | 30024111..=30024190 // Vacinas para medicina humana
-        | 30024210..=30024290 // Vacinas para medicina veterinária
         // Outros itens específicos da posição 30.02
         | 30029020            // Toxinas
         | 30029092            // Culturas de microrganismos
-        | 30029099            // Outros produtos biológicos
         // Itens específicos das posições 30.05 e 30.06
         | 30051010            // Pensos adesivos
         | 30063011..=30063029 // Preparações opacas e reagentes de diagnóstico
@@ -158,9 +156,16 @@ pub fn base_legal_de_incidencia_monofasica(
             "Incidência Monofásica - Lei nº 10.147/2000, Art. 1º, Inciso I, alínea 'b' (Perfumaria e Cosméticos).",
         ),
 
+        // 3002.90.99, exceto os inoculantes agrícolas (Lei nº 10.925/2004, art. 1º, VI).
+        30029099 if !descricao_indica_inoculante(descricao) => Some(
+            "Incidência Monofásica - Lei nº 10.147/2000, Art. 1º, Inciso I, alínea 'a' (Outros produtos biológicos do código 3002.90.99).",
+        ),
+
         // Sabonetes, Sabões de toucador e Escovas de dentes
-        // (Observação: o sabonete medicinal classificado no desdobramento 3401.11.90 Ex 01 é tributação geral)
-        34011190 | 34012010 | 96032100 => Some(
+        // O 3401.11.90 Ex 01 (sabões de toucador) é excetuado: tem Alíquota Zero.
+        ncm @ (34011190 | 34012010 | 96032100)
+            if ncm != 34011190 || !descricao_indica_sabao_de_toucador(descricao) =>
+        Some(
             "Incidência Monofásica - Lei nº 10.147/2000, Art. 1º, Inciso I, alínea 'b' (Higiene Pessoal).",
         ),
 
@@ -211,7 +216,19 @@ pub fn base_legal_de_incidencia_monofasica(
         // DIDÁTICA FISCAL: O novo regime de bebidas frias unificou as regras e concentrou
         // os pagamentos na saída do fabricante ou do importador. O comércio atacadista e varejista
         // usufrui de alíquota zero nas operações de revenda (Art. 28 da Lei nº 13.097/2015).
-        22010000..=22039999 => Some(
+        // Parágrafo único do art. 14: leites e compostos lácteos não são bebidas frias.
+        // Os códigos abaixo bastam: águas (22.01, exceto 2201.90), refrigerantes (2202.10),
+        // cerveja sem álcool (2202.91) e cerveja (22.03). Nos demais, exige a descrição.
+        ncm @ 22010000..=22039999
+            if !descricao_indica_lacteo(descricao)
+                && match ncm {
+                    22019000..=22019999 => descricao_indica_agua(descricao),
+                    22029000..=22029099 | 22029900..=22029999 => {
+                        descricao_indica_bebida_fria(descricao)
+                    }
+                    _ => true,
+                } =>
+        Some(
             "Incidência Monofásica - Lei nº 13.097/2015, Arts. 14 e 25 (Bebidas Frias: Águas, Cervejas, Refrigerantes e Energéticos).",
         ),
 
@@ -261,18 +278,15 @@ pub fn base_legal_de_incidencia_monofasica(
         // 84320000..=84379999 da Seção 6.
         40090000..=40099999   // Tubos de borracha vulcanizada (Anexo II, Item 1)
         | 40161010            // Partes de veículos de borracha alveolar
-        | 40169990            // Outras obras de borracha vulcanizada (Ex 03 e 05)
         | 68130000..=68139999 // Guarnições de fricção (pastilhas, lonas) para freios/embreagens
         | 70071100            // Vidros temperados para veículos terrestres, aeronaves ou embarcações
         | 70072100            // Vidros laminados para veículos terrestres, aeronaves ou embarcações
         | 70091000            // Espelhos retrovisores externos e internos para veículos
-        | 73201000            // Molas de folhas e suas folhas, de ferro ou aço (Ex 01)
         | 83012000            // Fechaduras do tipo utilizado em veículos automotores
         | 83023000            // Guarnições, ferragens e artigos semelhantes para veículos automotores
         | 84073390            // Motores alternativos de ignição por centelha (> 250cc e <= 1000cc)
         | 84073490            // Motores alternativos de ignição por centelha (> 1000cc)
         | 84082000..=84082090 // Motores diesel/semidiesel para propulsão de veículos do Cap. 87
-        | 84089090            // Outros motores diesel (utilizados em colheitadeiras/tratores - Anexo II, Item 3)
         | 84099100..=84099199 // Partes reconhecíveis como exclusivas para motores de ignição por centelha
         | 84099900..=84099999 // Outras partes para motores alternativos a pistão (diesel ou gás)
         | 84122110            // Cilindros hidráulicos (utilizados em máquinas agrícolas - Anexo II, Item 4)
@@ -280,7 +294,6 @@ pub fn base_legal_de_incidencia_monofasica(
         | 84123110            // Cilindros pneumáticos (utilizados em caminhões/ônibus - Anexo II, Item 6)
         | 84133000..=84133090 // Bombas de combustível, óleo ou arrefecimento para motores alternativos
         | 84136019            // Bombas volumétricas rotativas (utilizadas em tratores - Anexo II, Item 7)
-        | 84139100            // Partes de bombas de líquidos (Ex 01 do Anexo I)
         | 84148019            // Compressores de ar alternativos (utilizados em máquinas agrícolas - Anexo II, Item 8)
         | 84148021            // Turbocompressores de ar para motores alternativos de ignição por centelha
         | 84148022            // Outros turbocompressores de ar para motores alternativos
@@ -288,20 +301,15 @@ pub fn base_legal_de_incidencia_monofasica(
         | 84152000..=84152090 // Aparelhos de ar-condicionado para veículos automotores
         | 84212300            // Filtros de óleo ou de combustível para motores alternativos
         | 84213100            // Filtros de entrada de ar para motores de combustão interna
-        | 84314100            // Caçambas, garras, colheres e tenazes para escavadeiras (Anexo II, Item 2)
-        | 84314200            // Lâminas para bulldozers ou angledozer (Anexo II, Item 2)
         | 84811000            // Válvulas redutoras de pressão (Anexo II, Item 11)
         | 84812090            // Válvulas para transmissões óleo-hidráulicas ou pneumáticas (Anexo II, Item 12)
         | 84818092            // Válvulas solenoides (Anexo II, Item 13)
-        | 84818099            // Outros dispositivos de canalizações (Ex 01 e 02 do Anexo I)
         | 84831000..=84835090 // Árvores de transmissão, mancais, engrenagens, volantes e polias do Anexo I
         | 84836011..=84836019 // Embreagens de fricção (para máquinas agrícolas - Anexo II, Item 14)
-        | 85011019            // Outros motores de corrente contínua (para acionamento elétrico de vidros - Anexo II, Item 15)
         | 85052000            // Embreagens, acoplamentos e freios eletromagnéticos de uso veicular
         | 85071000..=85071090 // Acumuladores de chumbo (baterias) para arranque de motores alternativos
         | 85110000..=85129999 // Aparelhos de ignição, arranque, iluminação e sinalização para motores e veículos
         | 85272100..=85272900 // Aparelhos receptores de radiodifusão para veículos automotores (rádios de painel)
-        | 85365090            // Interruptores e comutadores elétricos para painéis (Ex 01 do Anexo I)
         | 85391000..=85391090 // Projetores do tipo "projectores monobloco" (sealed beam)
         | 85443000            // Jogos de fios para velas de ignição e chicotes para veículos e aeronaves
         | 90292010            // Indicadores de velocidade (velocímetros) e tacômetros (contagiros)
@@ -310,9 +318,15 @@ pub fn base_legal_de_incidencia_monofasica(
         | 90318040            // Aparelhos para controle de rodas ou eixos (alinhar/balancear)
         | 90328921..=90328929 // Reguladores de voltagem elétricos ou eletrônicos (veiculares)
         | 91040000            // Relógios para painéis de instrumentos de veículos
-        | 94012000 => Some(
-            "Incidência Monofásica - Lei nº 10.485/2002, Art. 3º (Autopeças Relacionadas nos Anexos I e II).",
-        ),
+        | 94012000 => autopecas(),
+
+        // Itens que a lei restringe a um "Ex" ou a uma destinação: exigem a descrição.
+        ncm @ (40169990 | 73201000 | 84089090 | 84139100 | 84314100 | 84314200 | 84818099
+        | 85011019 | 85365090)
+            if autopeca_qualificada(ncm, descricao) =>
+        {
+            autopecas()
+        }
 
         _ => None,
     }

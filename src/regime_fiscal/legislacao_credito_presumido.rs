@@ -14,18 +14,10 @@ use std::sync::LazyLock;
 
 /// Base Legal conforme código NCM e descrição do item.
 pub fn base_legal_de_credito_presumido(codigo_ncm: u64, descricao: &str) -> Option<&'static str> {
-    let especificos: &[u64] = &[
-        3029000, // Exceção padrão para descartar conflitos de peixes
-    ];
-
-    if especificos.contains(&codigo_ncm) {
-        return None;
-    }
-
     match codigo_ncm {
         // Capítulo 4: Leite e derivados líquidos/pó (04.01 a 04.04)
         // Quando convertidos para u64, os NCMs iniciados em '0' perdem o zero à esquerda (7 dígitos)
-        ncm @ 4010000..=4049999 => condicoes_ncm_04(descricao, ncm),
+        4010000..=4049999 => condicoes_ncm_04(descricao),
 
         // Posição 01.02 (Bovinos) e 01.04 (Ovinos/Caprinos)
         1020000..=1029999 | 1040000..=1049999 => lei_12058_art33(),
@@ -37,7 +29,7 @@ pub fn base_legal_de_credito_presumido(codigo_ncm: u64, descricao: &str) -> Opti
     }
 }
 
-fn condicoes_ncm_04(descricao: &str, _ncm: u64) -> Option<&'static str> {
+fn condicoes_ncm_04(descricao: &str) -> Option<&'static str> {
     static LEITE_IN_NATURA: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)Leite (In Natura|Cru)").unwrap());
 

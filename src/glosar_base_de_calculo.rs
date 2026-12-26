@@ -22,11 +22,22 @@ pub const CFOP_DE_INDUSTRIALIZACAO: [i32; 8] = [1124, 1125, 2124, 2125, 5124, 51
 /// Situação 03: alcançar também as linhas sem documento pareado, pelo NCM declarado na EFD.
 const ALCANCAR_LINHAS_SEM_DOCUMENTO: bool = true;
 
+/// Alíquota Zero que depende de condição não demonstrável por NCM e descrição (Drawback;
+/// pneus de bicicleta produzidos na Zona Franca de Manaus): exige documento pareado.
+const ZERO_QUE_EXIGE_DOCUMENTO: &str = r"Drawback|Art\. 147";
+
+/// Situação 07: ativar somente se o contribuinte auditado for **varejista** de bebidas frias.
+/// O atacadista ou distribuidor tem direito ao crédito (art. 30 da Lei nº 13.097/2015).
+const CONTRIBUINTE_E_VAREJISTA_DE_BEBIDAS_FRIAS: bool = false;
+
+/// Trecho do enquadramento que identifica as bebidas frias (art. 14 da Lei nº 13.097/2015).
+const BEBIDAS_FRIAS: &str = r"13\.097/2015, Arts\. 14";
+
 /// Coluna auxiliar: NCM com alíquota zero (preenchida por `adicionar_coluna_de_aliquota_zero`).
-const ALIQUOTA_ZERO: &str = "Alíquota Zero";
+const ALIQUOTA_ZERO: &str = RegimesFiscais::AliquotaZero.get_column_name();
 
 /// Coluna auxiliar: NCM com incidência monofásica (preenchida por `adicionar_coluna_de_incidencia_monofasica`).
-const INCIDENCIA_MONOFASICA: &str = "Incidência Monofásica";
+const INCIDENCIA_MONOFASICA: &str = RegimesFiscais::IncidenciaMonofasica.get_column_name();
 
 /// Primeiro Período de Apuração (aaaa-mm) sujeito à redução linear de benefícios da LC nº 224/2025
 /// (abril de 2026), expresso como índice de mês (`ano * 12 + mês`).
@@ -65,6 +76,10 @@ const CFOP_SEM_AQUISICAO: [u32; 29] = [
 
 /// Coluna auxiliar adicionada em `adicionar_colunas_auxiliares()`.
 const VALOR_DOS_DOCUMENTOS_VINCULADOS: &str = "Valor Total de Documentos Vinculados";
+
+// Colunas auxiliares adicionadas em `adicionar_colunas_auxiliares()`.
+const CNPJ_BASE_DO_REMETENTE: &str = "CNPJ Base do Remetente";
+const CNPJ_BASE_DO_DESTINATARIO: &str = "CNPJ Base do Destinatário";
 
 /// Performs tax basis adjustments (Glosas) based on multiple fiscal compliance rules.
 ///
@@ -112,11 +127,8 @@ pub fn glosar_bc(dataframe: &DataFrame, args: &Arguments) -> JoinResult<DataFram
 fn optante_do_simples_nacional_ou_mei() -> JoinResult<Expr> {
     let regime_tributario: &str = coluna(Right, "regime_tributario"); // "CRT : NF (Todos)"
 
-    let series = Series::from_iter([1, 4]);
-    let literal_series: Expr = series.to_list_expr()?;
-
     // Verifica se o valor está na lista [1, 4]
-    Ok(col(regime_tributario).is_in(literal_series, true))
+    Ok(coluna_em(regime_tributario, [1u32, 4])?)
 }
 
 /// CFOPs relacionados a Serviços de Armazenagem ou Industrialização por encomenda.
@@ -138,6 +150,16 @@ fn expr_cfop_de_insumos(cfop: &str) -> PolarsResult<Expr> {
 /// Expressão: o texto da coluna contém o padrão (regex) fornecido.
 fn contem(coluna: &str, padrao: &str) -> Expr {
     col(coluna).str().contains(lit(padrao.to_string()), false)
+}
+
+/// O item pareado provém de uma NFe.
+fn origem_nfe() -> Expr {
+    contem(coluna(Right, "origem"), r"(?i)NFe")
+}
+
+/// A descrição do item ou a conta contábil contém o padrão (regex).
+fn item_ou_conta_contem(padrao: &str) -> Expr {
+    contem(coluna(Left, "item_desc"), padrao).or(contem(coluna(Left, "contabil"), padrao))
 }
 
 /// CFOP de entrada da EFD, interno ou interestadual, terminado em um dos `finais`.
@@ -166,6 +188,21 @@ fn devolucao_de_venda() -> PolarsResult<Expr> {
     coluna_em(coluna(Left, "natureza"), [12u32])
 }
 
+/// Exclui devoluções de vendas e importações: restam as aquisições no País.
+fn aquisicao_no_pais() -> PolarsResult<Expr> {
+    Ok(devolucao_de_venda()?
+        .not()
+        .and(operacao_de_importacao().not()))
+}
+
+/// Crédito básico (CST 50 a 56) sobre bens adquiridos no mercado interno.
+fn credito_sobre_bens_no_mercado_interno() -> PolarsResult<Expr> {
+    Ok(operacoes_de_credito()?
+        .and(cst_50_a_56()?)
+        .and(aquisicao_de_bens()?)
+        .and(operacao_de_importacao().not()))
+}
+
 /// Data do documento: a da NFe pareada e, na falta dela, a declarada na EFD.
 fn data_do_documento() -> PolarsResult<Expr> {
     let dia_emissao: &str = coluna(Right, "dia_emissao"); // "Dia da Emissão : NF Item (Todos)"
@@ -182,26 +219,34 @@ fn data_do_documento() -> PolarsResult<Expr> {
     ]))
 }
 
-/// Acrescenta à mensagem o motivo da glosa e zera a base de cálculo.
-fn glosar_integralmente(
-    lazyframe: LazyFrame,
-    situacao: Expr,
-    rotulo: &str,
-    motivo: &str,
-) -> JoinResult<LazyFrame> {
-    let glosar: &str = coluna(Middle, "glosar");
-    let mensagem: Expr = concat_str(
-        [
-            col(glosar),
-            lit(rotulo.to_string()),
-            lit(motivo.to_string()),
-            lit("&"),
-        ],
-        " ",
-        true,
-    );
+/// Rótulo que identifica a Situação na mensagem de glosa.
+fn rotulo(numero: u8) -> String {
+    format!("Situação {numero:02}:")
+}
 
-    aplicar_situacao(lazyframe, situacao, mensagem, lit(0))
+/// Registra a glosa da Situação `numero`: exibe a condição, acrescenta o motivo à
+/// mensagem e substitui a base de cálculo por `nova_base`.
+fn registrar_glosa(
+    lazyframe: LazyFrame,
+    numero: u8,
+    situacao: Expr,
+    motivo: impl IntoIterator<Item = Expr>,
+    nova_base: Expr,
+) -> JoinResult<LazyFrame> {
+    println!("situacao_{numero:02}: {situacao:?}\n");
+
+    let mut partes: Vec<Expr> = vec![col(coluna(Middle, "glosar")), lit(rotulo(numero))];
+    partes.extend(motivo);
+    partes.push(lit("&"));
+
+    let mensagem: Expr = concat_str(partes, " ", true);
+
+    aplicar_situacao(lazyframe, situacao, mensagem, nova_base)
+}
+
+/// Une trechos curtos de um texto longo em um único literal.
+fn trechos(partes: &[&str]) -> Expr {
+    lit(partes.join(" "))
 }
 
 /// Índice de mês (`ano * 12 + mês`) de uma coluna do tipo data.
@@ -219,8 +264,6 @@ fn filtro_de_aquisicoes_com_nfe() -> JoinResult<Expr> {
     let origem_do_item: &str = coluna(Right, "origem"); // "Registro de Origem do Item : NF Item (Todos)"
     let regime_tributario: &str = coluna(Right, "regime_tributario"); // "CRT : NF (Todos)"
 
-    let nfe: Expr = col(origem_do_item).str().contains(lit(r"(?i)NFe"), false);
-
     Ok(operacoes_de_credito()?
         .and(cst_50_a_56()?)
         .and(
@@ -228,9 +271,17 @@ fn filtro_de_aquisicoes_com_nfe() -> JoinResult<Expr> {
                 .is_null()
                 .or(optante_do_simples_nacional_ou_mei()?.not()),
         )
-        .and(col(origem_do_item).is_null().or(nfe))
+        .and(col(origem_do_item).is_null().or(origem_nfe()))
         .and(col(cfop).is_null().or(expr_cfop_de_insumos(cfop)?.not()))
         .and(col(verificacao).is_not_null()))
+}
+
+/// O enquadramento do item é o das bebidas frias.
+fn enquadrado_como_bebida_fria() -> Expr {
+    col(INCIDENCIA_MONOFASICA)
+        .cast(DataType::String) // coluna inteiramente nula não tem tipo
+        .str()
+        .contains(lit(BEBIDAS_FRIAS), false)
 }
 
 /// Aquisição para revenda (natureza 01) de bem de incidência monofásica.
@@ -240,11 +291,22 @@ fn filtro_de_aquisicoes_com_nfe() -> JoinResult<Expr> {
 fn revenda_de_monofasico() -> JoinResult<Expr> {
     Ok(codigo_nat_01()?
         .and(col(INCIDENCIA_MONOFASICA).is_not_null())
+        .and(enquadrado_como_bebida_fria().not())
         .and(
             ncm_sujeito_a_substituicao_tributaria()
                 .fill_null(lit(false))
                 .not(),
         )
+        .fill_null(lit(false)))
+}
+
+/// Aquisição para revenda (natureza 01) de bebidas frias.
+///
+/// Não é tributação monofásica: somente o revendedor varejista, que vende com alíquota
+/// zero, não se credita (arts. 28 a 30 da Lei nº 13.097/2015).
+fn revenda_de_bebidas_frias() -> JoinResult<Expr> {
+    Ok(codigo_nat_01()?
+        .and(enquadrado_como_bebida_fria())
         .fill_null(lit(false)))
 }
 
@@ -265,36 +327,28 @@ fn revenda_de_substituicao_tributaria() -> JoinResult<Expr> {
 /// pelos Ajustes SINIEF 07/05 (NF-e) e 09/07 (CT-e); a escrituração só prova a favor do
 /// contribuinte quando lastreada em documentos hábeis (art. 9º, § 1º, do Decreto-Lei nº 1.598/1977).
 fn analisar_situacao01(lazyframe: LazyFrame) -> JoinResult<LazyFrame> {
-    let glosar: &str = coluna(Middle, "glosar");
     let cancelada: &str = coluna(Right, "cancelada");
 
-    let pattern: Expr = lit(r"(?i)^\s*Sim"); // regex
-    let docs_cancelados: Expr = col(cancelada).str().contains(pattern, false);
+    let docs_cancelados: Expr = contem(cancelada, r"(?i)^\s*Sim"); // regex
 
     let situacao_01: Expr = operacoes_de_credito()?
         .and(col(cancelada).is_not_null())
         .and(docs_cancelados);
 
-    println!("situacao_01: {situacao_01:?}\n");
-
-    let mensagem: Expr = concat_str(
+    registrar_glosa(
+        lazyframe,
+        1,
+        situacao_01,
         [
-            col(glosar),
-            lit("Situação 01:"),
             lit("Documento Fiscal (NFe/CTe) Cancelado: a operação não se aperfeiçoou"),
             lit("e não há aquisição de bem ou serviço que sustente o crédito"),
-            lit("(art. 3º, caput e § 1º, I, e § 3º, I, das Leis nº 10.637/2002 e nº 10.833/2003;"),
-            lit("arts. 173 e 175 da IN RFB nº 2.121/2022; Ajustes SINIEF 07/05 e 09/07;"),
+            lit("(art. 3º, caput e § 1º, I, e § 3º, I, das Leis nº 10.637/2002 e"),
+            lit("nº 10.833/2003; arts. 173 e 175 da IN RFB nº 2.121/2022;"),
+            lit("Ajustes SINIEF 07/05 e 09/07;"),
             lit("art. 9º, § 1º, do Decreto-Lei nº 1.598/1977)."),
-            lit("&"),
         ],
-        " ",
-        true,
-    );
-
-    let lf_result: LazyFrame = aplicar_situacao(lazyframe, situacao_01, mensagem, lit(0))?;
-
-    Ok(lf_result)
+        lit(0),
+    )
 }
 
 /// **Situation 02:** Disallows extemporaneous credits (issued outside the calculation period).
@@ -319,7 +373,6 @@ fn analisar_situacao02(lazyframe: LazyFrame, args: &Arguments) -> JoinResult<Laz
 
 /// Glosa o crédito extemporâneo (colunas temporárias de Período de Apuração já adicionadas).
 fn glosar_extemporaneo(lazyframe: LazyFrame) -> JoinResult<LazyFrame> {
-    let glosar: &str = coluna(Middle, "glosar");
     let periodo_de_apuracao: &str = coluna(Left, "pa"); // "Período de Apuração"
     const DATA_DO_DOCUMENTO: &str = "Data do Documento";
 
@@ -344,29 +397,28 @@ fn glosar_extemporaneo(lazyframe: LazyFrame) -> JoinResult<LazyFrame> {
         .and(col(DATA_DO_DOCUMENTO).is_not_null())
         .and(fora_da_janela.or(atrasado));
 
-    println!("situacao_02: {situacao_02:?}\n");
-
-    let mensagem: Expr = concat_str(
+    let lf_result: LazyFrame = registrar_glosa(
+        lazyframe,
+        2,
+        situacao_02,
         [
-            col(glosar),
-            lit("Situação 02:"),
             lit("Crédito extemporâneo."),
-            lit("O documento fiscal foi emitido fora do Período de Apuração em que o crédito foi apropriado,"),
-            lit("e a apropriação extemporânea exige a retificação das declarações do período de origem;"),
+            lit("O documento fiscal foi emitido fora do Período de Apuração em que o crédito"),
+            lit("foi apropriado, e a apropriação extemporânea exige a retificação das"),
+            lit("declarações do período de origem;"),
             lit("o crédito é calculado sobre as aquisições efetuadas “no mês”"),
-            lit("(art. 3º, § 1º, I e II, das Leis nº 10.637/2002 e nº 10.833/2003; Súmula CARF nº 231, sobre DCTF e Dacon retificadores)."),
+            lit("(art. 3º, § 1º, I e II, das Leis nº 10.637/2002 e nº 10.833/2003;"),
+            lit("Súmula CARF nº 231, sobre DCTF e Dacon retificadores)."),
             when(prescrito)
-                .then(lit(
-                    "Direito prescrito: decorridos mais de 5 anos contados do primeiro dia do mês subsequente ao da operação (art. 163 da IN RFB nº 2.121/2022; art. 1º do Decreto nº 20.910/1932).",
-                ))
+                .then(trechos(&[
+                    "Direito prescrito: decorridos mais de 5 anos contados do primeiro dia do",
+                    "mês subsequente ao da operação (art. 163 da IN RFB nº 2.121/2022; art. 1º",
+                    "do Decreto nº 20.910/1932).",
+                ]))
                 .otherwise(lit(NULL)),
-            lit("&"),
         ],
-        " ",
-        true,
-    );
-
-    let lf_result: LazyFrame = aplicar_situacao(lazyframe, situacao_02, mensagem, lit(0))?;
+        lit(0),
+    )?;
 
     Ok(lf_result.drop_columns(&[DATA_DO_DOCUMENTO])?)
 }
@@ -382,17 +434,15 @@ fn analisar_situacao03(
     lazyframe: LazyFrame,
     alcancar_sem_documento: bool,
 ) -> JoinResult<LazyFrame> {
-    let glosar: &str = coluna(Middle, "glosar");
     let verificacao: &str = coluna(Middle, "verificacao"); // "Verificação dos Valores: EFD x Docs Fiscais";
     let periodo_de_apuracao: &str = coluna(Left, "pa"); // "Período de Apuração"
 
     let aliq_pis: &str = coluna(Right, "aliq_pis");
     let aliq_cof: &str = coluna(Right, "aliq_cof");
 
-    // Alíquotas de PIS/PASEP e de COFINS com valores não positivos
-    let aliquotas_pis_sem_valor: Expr = col(aliq_pis).is_null().or(col(aliq_pis).eq(lit(0)));
-    let aliquotas_cof_sem_valor: Expr = col(aliq_cof).is_null().or(col(aliq_cof).eq(lit(0)));
-    let aliquotas_sem_valor: Expr = aliquotas_pis_sem_valor.and(aliquotas_cof_sem_valor);
+    // Alíquotas de PIS/PASEP e de COFINS ausentes ou iguais a zero.
+    let sem_valor = |nome: &str| col(nome).is_null().or(col(nome).eq(lit(0)));
+    let aliquotas_sem_valor: Expr = sem_valor(aliq_pis).and(sem_valor(aliq_cof));
 
     // Desde o Período de Apuração de abril/2026 a alíquota zero passou a 10% da alíquota padrão
     // (LC nº 224/2025), sem direito a crédito para o adquirente (art. 4º, § 7º).
@@ -405,11 +455,9 @@ fn analisar_situacao03(
 
     // Sem documento pareado, o enquadramento decorre do NCM declarado na EFD.
     let sem_documento: Expr = lit(alcancar_sem_documento)
-        .and(operacoes_de_credito()?)
-        .and(cst_50_a_56()?)
-        .and(aquisicao_de_bens()?)
+        .and(credito_sobre_bens_no_mercado_interno()?)
         .and(col(verificacao).is_null())
-        .and(operacao_de_importacao().not());
+        .and(contem(ALIQUOTA_ZERO, ZERO_QUE_EXIGE_DOCUMENTO).not());
 
     let com_documento: Expr = filtro_de_aquisicoes_com_nfe()?.and(aliquotas_sem_pagamento);
 
@@ -420,45 +468,46 @@ fn analisar_situacao03(
         .and(col(ALIQUOTA_ZERO).is_not_null())
         .and(
             revenda_de_monofasico()?
+                .or(revenda_de_bebidas_frias()?.and(lit(CONTRIBUINTE_E_VAREJISTA_DE_BEBIDAS_FRIAS)))
                 .or(revenda_de_substituicao_tributaria()?)
                 .not(),
         );
 
-    println!("situacao_03: {situacao_03:?}\n");
-
-    let mensagem: Expr = concat_str(
+    registrar_glosa(
+        lazyframe,
+        3,
+        situacao_03,
         [
-            col(glosar),
-            lit("Situação 03:"),
             lit("Aquisição de bens ou serviços não sujeitos ao pagamento da contribuição."),
-            lit("De acordo com o inciso II do § 2º do art. 3º das Leis 10.637/2002 e 10.833/2003 e o art. 160, I, da IN RFB nº 2.121/2022,"),
+            lit("De acordo com o inciso II do § 2º do art. 3º das Leis 10.637/2002 e"),
+            lit("10.833/2003 e o art. 160, I, da IN RFB nº 2.121/2022,"),
             lit("não dará direito a crédito o valor da aquisição de bens ou serviços"),
             lit("não sujeitos ao pagamento da contribuição."),
-            when(sem_documento)
-                .then(lit(
-                    "Sem documento fiscal pareado, o NCM declarado na EFD indica que",
-                ))
+            when(sem_documento.clone())
+                .then(trechos(&[
+                    "Sem documento fiscal pareado: o item declarado na EFD (NCM e, quando a",
+                    "lei a exige, a descrição) está sujeito à alíquota zero das contribuições.",
+                ]))
                 .otherwise(lit("Conforme NFe/CTe de aquisição,")),
-            when(reducao_lc_224)
-                .then(lit(
-                    "foram constatadas alíquotas de PIS/PASEP e de COFINS reduzidas a 10% das alíquotas padrão, sem direito a crédito (art. 4º, § 7º, da LC 224/2025).",
-                ))
+            when(sem_documento)
+                .then(lit(NULL))
+                .when(reducao_lc_224)
+                .then(trechos(&[
+                    "foram constatadas alíquotas de PIS/PASEP e de COFINS reduzidas a 10%",
+                    "das alíquotas padrão, sem direito a crédito (art. 4º, § 7º, da LC",
+                    "224/2025).",
+                ]))
                 .otherwise(lit(
                     "foram constatadas alíquotas de PIS/PASEP e de COFINS iguais a Zero.",
                 )),
             col(ALIQUOTA_ZERO),
-            lit("&"),
         ],
-        " ",
-        true,
-    );
-
-    aplicar_situacao(lazyframe, situacao_03, mensagem, lit(0))
+        lit(0),
+    )
 }
 
 /// **Situation 04:** Checks if freight was improperly added to the input basis when paid by the sender.
 fn analisar_situacao04(lazyframe: LazyFrame) -> JoinResult<LazyFrame> {
-    let glosar: &str = coluna(Middle, "glosar");
     let valor_total_do_item: &str = coluna(Left, "valor_item"); // "Valor Total do Item"
     let valor_bc: &str = coluna(Left, "valor_bc"); // "Valor da Base de Cálculo das Contribuições"
     let valor_da_nota_proporcional_nfe: &str = coluna(Right, "valor_item"); // "Valor da Nota Proporcional : NF Item (Todos) SOMA"
@@ -467,9 +516,9 @@ fn analisar_situacao04(lazyframe: LazyFrame) -> JoinResult<LazyFrame> {
     let tomador2: &str = coluna(Right, "tomador_papel2");
 
     let cnpj_base_do_contribuinte = "CNPJ Base do Contribuinte";
-    let cnpj_base_do_remetente = "CNPJ Base do Remetente";
-    let cnpj_base_do_destinatario = "CNPJ Base do Destinatário";
-    let valor_cte_vinculado = "Valor Total de Documentos Vinculados";
+    let cnpj_base_do_remetente = CNPJ_BASE_DO_REMETENTE;
+    let cnpj_base_do_destinatario = CNPJ_BASE_DO_DESTINATARIO;
+    let valor_cte_vinculado = VALOR_DOS_DOCUMENTOS_VINCULADOS;
 
     // "CNPJ Base do Contribuinte" eq "CNPJ Base do Destinatário"
     // O Contribuinte é o Destinatário das operações.
@@ -485,10 +534,8 @@ fn analisar_situacao04(lazyframe: LazyFrame) -> JoinResult<LazyFrame> {
     let valores_iguais: Expr = equal(valor_bc, valor_da_nota_proporcional_nfe);
 
     // O Tomador do CTe é o Remetente
-    let pattern: Expr = lit(r"(?i)Remetente"); // regex
-    let tomador_remetente1: Expr = col(tomador1).str().contains(pattern.clone(), false);
-    let tomador_remetente2: Expr = col(tomador2).str().contains(pattern, false);
-    let tomador_remetente: Expr = tomador_remetente1.or(tomador_remetente2);
+    let tomador_remetente: Expr =
+        contem(tomador1, r"(?i)Remetente").or(contem(tomador2, r"(?i)Remetente"));
 
     let cte_valor_minimo = col(valor_cte_vinculado).gt(lit(10));
     let delta: Expr = col(valor_bc) - col(valor_total_do_item) - col(valor_cte_vinculado);
@@ -503,44 +550,35 @@ fn analisar_situacao04(lazyframe: LazyFrame) -> JoinResult<LazyFrame> {
         .and(cte_valor_minimo)
         .and(base_calculo_superestimada);
 
-    println!("situacao_04: {situacao_04:?}\n");
-
-    let mensagem: Expr = concat_str(
+    registrar_glosa(
+        lazyframe,
+        4,
+        situacao_04,
         [
-            col(glosar),
-            lit("Situação 04:"),
             lit("Acréscimo Indevido do Frete na Base de Cálculo do Crédito"),
-            lit(
-                "(a base do crédito é o valor de aquisição do bem, art. 3º, § 1º, I, das Leis nº 10.637/2002 e nº 10.833/2003, no qual frete e seguro só se integram quando suportados pelo comprador — Parecer Normativo Cosit nº 5/2018, item 158, e art. 173, § 2º, da IN RFB nº 2.121/2022;",
-            ),
-            lit(
-                "o frete na operação de venda cujo ônus é suportado pelo vendedor gera crédito somente para o vendedor, art. 3º, IX, da Lei nº 10.833/2003),",
-            ),
-            lit(
-                "no caso, o frete foi contratado e pago pelo fornecedor (remetente tomador do serviço).",
-            ),
-            lit(
-                "Ver colunas: [CTe - Remetente das mercadorias transportadas: CNPJ/CPF de Conhecimento] e",
-            ),
-            lit("[Descrição CTe - Indicador do 'papel' do tomador do serviço de Conhecimento] e"),
-            lit(
-                "[CNPJ Base do Remetente] e [CNPJ Base do Destinatário] e [Valor Total de Documentos Vinculados].",
-            ),
+            lit("(a base do crédito é o valor de aquisição do bem, art. 3º, § 1º, I, das"),
+            lit("Leis nº 10.637/2002 e nº 10.833/2003, no qual frete e seguro só se integram"),
+            lit("quando suportados pelo comprador — Parecer Normativo Cosit nº 5/2018,"),
+            lit("item 158, e art. 173, § 2º, da IN RFB nº 2.121/2022;"),
+            lit("o frete na operação de venda cujo ônus é suportado pelo vendedor gera"),
+            lit("crédito somente para o vendedor, art. 3º, IX, da Lei nº 10.833/2003),"),
+            lit("no caso, o frete foi contratado e pago pelo fornecedor (remetente tomador"),
+            lit("do serviço)."),
+            lit("Ver colunas: [CTe - Remetente das mercadorias transportadas: CNPJ/CPF de"),
+            lit("Conhecimento] e"),
+            lit("[Descrição CTe - Indicador do 'papel' do tomador do serviço de"),
+            lit("Conhecimento] e"),
+            lit("[CNPJ Base do Remetente] e [CNPJ Base do Destinatário] e [Valor Total de"),
+            lit("Documentos Vinculados]."),
             lit("Valor da Base de Cálculo = "),
             col(valor_bc).round_expr(2),
             lit("-"),
             col(valor_cte_vinculado).round_expr(2),
             lit("="),
             valor_justo.clone().round_expr(2),
-            lit("&"),
         ],
-        " ",
-        true,
-    );
-
-    let lf_result: LazyFrame = aplicar_situacao(lazyframe, situacao_04, mensagem, valor_justo)?;
-
-    Ok(lf_result)
+        valor_justo,
+    )
 }
 
 /// Valores intermediários da Situação 05: cada passo do raciocínio da glosa.
@@ -568,7 +606,6 @@ fn expressoes_da_situacao05() -> JoinResult<ExpressoesDaSituacao05> {
     let valor_item: &str = coluna(Left, "valor_item"); // "Valor Total do Item"
     let valor_bc: &str = coluna(Left, "valor_bc");
     let valor_da_nota: &str = coluna(Right, "valor_item"); // "Valor da Nota Proporcional"
-    let origem_do_item: &str = coluna(Right, "origem");
     let tolerancia: Expr = lit(0.02);
 
     let fato_gerador: Expr = coalesce(&[data_do_documento()?, col(coluna(Left, "pa"))]);
@@ -593,7 +630,7 @@ fn expressoes_da_situacao05() -> JoinResult<ExpressoesDaSituacao05> {
     let ipi_deduzido: Expr = desde(MARCO_DO_IPI, ipi.clone());
 
     // Frete já excluído pela Situação 04.
-    let frete_deduzido: Expr = when(contem(glosar, "Situação 04:"))
+    let frete_deduzido: Expr = when(contem(glosar, &rotulo(4)))
         .then(col(VALOR_DOS_DOCUMENTOS_VINCULADOS))
         .otherwise(lit(0.0));
 
@@ -623,11 +660,7 @@ fn expressoes_da_situacao05() -> JoinResult<ExpressoesDaSituacao05> {
     let teto: Expr =
         polars::lazy::dsl::min_horizontal([teto_pela_efd.clone(), teto_pela_nfe.clone()])?;
 
-    let no_alcance: Expr = operacoes_de_credito()?
-        .and(cst_50_a_56()?)
-        .and(aquisicao_de_bens()?)
-        .and(operacao_de_importacao().not())
-        .and(col(origem_do_item).str().contains(lit(r"(?i)NFe"), false));
+    let no_alcance: Expr = credito_sobre_bens_no_mercado_interno()?.and(origem_nfe());
 
     let situacao: Expr = no_alcance
         .clone()
@@ -665,36 +698,28 @@ fn expressoes_da_situacao05() -> JoinResult<ExpressoesDaSituacao05> {
 /// - pela NFe (se a base não exceder a nota): Valor da Nota - ICMS - ICMS-ST - IPI - frete.
 #[allow(dead_code)]
 fn analisar_situacao05(lazyframe: LazyFrame) -> JoinResult<LazyFrame> {
-    let glosar: &str = coluna(Middle, "glosar");
     let valor_bc: &str = coluna(Left, "valor_bc");
 
     let ExpressoesDaSituacao05 { teto, situacao, .. } = expressoes_da_situacao05()?;
     let situacao_05: Expr = situacao;
 
-    println!("situacao_05: {situacao_05:?}\n");
-
-    let mensagem: Expr = concat_str(
+    registrar_glosa(
+        lazyframe,
+        5,
+        situacao_05,
         [
-            col(glosar),
-            lit("Situação 05:"),
             lit("ICMS, ICMS-ST e IPI da aquisição não integram a base de cálculo do crédito"),
-            lit(
-                "(ICMS desde 01/05/2023: art. 3º, § 2º, III, das Leis nº 10.637/2002 e nº 10.833/2003; STJ, Tema 1.364;",
-            ),
-            lit(
-                "IPI não recuperável desde 20/12/2022: art. 170 da IN RFB nº 2.121/2022; STJ, Tema 1.373;",
-            ),
+            lit("(ICMS desde 01/05/2023: art. 3º, § 2º, III, das Leis nº 10.637/2002 e"),
+            lit("nº 10.833/2003; STJ, Tema 1.364;"),
+            lit("IPI não recuperável desde 20/12/2022: art. 170 da IN RFB nº 2.121/2022;"),
+            lit("STJ, Tema 1.373;"),
             lit("ICMS-ST: STJ, Tema 1.231). Valor da Base de Cálculo alterado de"),
             col(valor_bc).round_expr(2),
             lit("para"),
             teto.clone().round_expr(2),
-            lit("&"),
         ],
-        " ",
-        true,
-    );
-
-    aplicar_situacao(lazyframe, situacao_05, mensagem, teto)
+        teto,
+    )
 }
 
 // ----------------------------------------------------------------------------
@@ -821,7 +846,6 @@ fn aplicar_glosa_de_periodos_multiplos(
         return Ok(lazyframe);
     }
 
-    let glosar: &str = coluna(Middle, "glosar");
     let chaves_expr: Vec<Expr> = chaves.iter().map(|chave| col(*chave)).collect();
 
     let lz_unificado: LazyFrame = lazyframe.join(
@@ -831,30 +855,27 @@ fn aplicar_glosa_de_periodos_multiplos(
         JoinType::Left.into(),
     );
 
-    let mut partes: Vec<Expr> = vec![
-        col(glosar),
-        lit("Situação 06:"),
+    let mut motivo: Vec<Expr> = vec![
         lit("Duplicidade de Escrituração de Documento Fiscal."),
-        lit("O crédito é calculado sobre a aquisição efetuada no mês e não pode ser descontado"),
+        lit("O crédito é calculado sobre a aquisição efetuada no mês e não pode ser"),
+        lit("descontado"),
         lit("mais de uma vez sobre o mesmo documento (art. 3º, § 1º, I e II, das Leis"),
         lit("nº 10.637/2002 e nº 10.833/2003; arts. 173 e 175 da IN RFB nº 2.121/2022)."),
         lit("Documento Fiscal utilizado em mais de um Período de Apuração (PA) distinto."),
     ];
-    partes.extend(identificacao);
-    partes.extend([
+    motivo.extend(identificacao);
+    motivo.extend([
         lit("pertence a"),
         col(PERIOD_COUNT),
         lit("Períodos de Apuração distintos:"),
         col(PERIODOS_FORMATADOS),
-        lit("&"),
     ]);
 
-    let mensagem: Expr = concat_str(partes, " ", true);
-
-    let lf_result: LazyFrame = aplicar_situacao(
+    let lf_result: LazyFrame = registrar_glosa(
         lz_unificado,
+        6,
         condicao_de_multiplos_periodos()?,
-        mensagem,
+        motivo,
         lit(0),
     )?;
 
@@ -992,203 +1013,166 @@ fn analisar_situacao06b(lazyframe: LazyFrame) -> JoinResult<LazyFrame> {
 /// autônomo em relação ao insumo, e a Receita Federal admite o crédito
 /// (art. 176, § 1º, XXIII, da IN RFB nº 2.121/2022, com a redação da IN RFB nº 2.264/2025; Solução de Consulta Cosit nº 90/2025).
 fn analisar_situacao07(lazyframe: LazyFrame) -> JoinResult<LazyFrame> {
-    let glosar: &str = coluna(Middle, "glosar");
+    let lazyframe: LazyFrame =
+        glosar_bebidas_frias(lazyframe, CONTRIBUINTE_E_VAREJISTA_DE_BEBIDAS_FRIAS)?;
 
-    // A vedação independe de pareamento com a NFe e do regime do fornecedor.
-    let situacao_07: Expr = operacoes_de_credito()?.and(revenda_de_monofasico()?);
+    // A vedação independe de pareamento com a NFe e do regime do fornecedor, mas não alcança
+    // a importação: o importador credita-se (art. 17 da Lei nº 10.865/2004).
+    let situacao_07: Expr = operacoes_de_credito()?
+        .and(revenda_de_monofasico()?)
+        .and(operacao_de_importacao().not());
 
-    println!("situacao_07: {situacao_07:?}\n");
-
-    let mensagem: Expr = concat_str(
+    registrar_glosa(
+        lazyframe,
+        7,
+        situacao_07,
         [
-            col(glosar),
-            lit("Situação 07:"),
             lit("Bens sujeitos à tributação monofásica destinados à revenda."),
-            lit(
-                "O crédito é vedado, independentemente das alíquotas destacadas no documento do fornecedor",
-            ),
-            lit(
-                "(art. 3º, I, “b”, da Lei nº 10.637/2002 e dispositivo correspondente da Lei nº 10.833/2003; arts. 60 e 160, II, “b”, e art. 173, § 3º, da IN RFB nº 2.121/2022; STJ, Tema 1.093), ressalvada a aquisição, por produtor ou fabricante, de outro produtor, fabricante ou importador (art. 160, § 3º, da mesma IN):",
-            ),
+            lit("O crédito é vedado, independentemente das alíquotas destacadas no documento"),
+            lit("do fornecedor"),
+            lit("(art. 3º, I, “b”, da Lei nº 10.637/2002 e dispositivo correspondente da"),
+            lit("Lei nº 10.833/2003; arts. 60 e 160, II, “b”, e art. 173, § 3º, da IN RFB"),
+            lit("nº 2.121/2022; STJ, Tema 1.093), ressalvada a aquisição, por produtor ou"),
+            lit("fabricante, de outro produtor, fabricante ou importador (art. 160, § 3º, da"),
+            lit("mesma IN):"),
             col(INCIDENCIA_MONOFASICA),
-            lit("&"),
         ],
-        " ",
-        true,
-    );
+        lit(0),
+    )
+}
 
-    aplicar_situacao(lazyframe, situacao_07, mensagem, lit(0))
+/// Situação 07, bebidas frias: alcança somente o contribuinte varejista.
+fn glosar_bebidas_frias(lazyframe: LazyFrame, varejista: bool) -> JoinResult<LazyFrame> {
+    if !varejista {
+        return Ok(lazyframe);
+    }
+
+    let situacao_07: Expr = operacoes_de_credito()?
+        .and(revenda_de_bebidas_frias()?)
+        .and(operacao_de_importacao().not());
+
+    registrar_glosa(
+        lazyframe,
+        7,
+        situacao_07,
+        [
+            lit("Bebidas frias adquiridas para revenda no varejo."),
+            lit("O varejista vende com alíquota zero (art. 28 da Lei nº 13.097/2015) e não"),
+            lit("pode descontar créditos sobre esses produtos (art. 29 da mesma Lei):"),
+            col(INCIDENCIA_MONOFASICA),
+        ],
+        lit(0),
+    )
 }
 
 /// **Situation 08:** Freight on Sales involving internal transfers between company branches.
 ///
 /// Based on PN Cosit 05/2018 and IN RFB 2121/2022.
 fn analisar_situacao08(lazyframe: LazyFrame) -> JoinResult<LazyFrame> {
-    let glosar: &str = coluna(Middle, "glosar");
     let contabil: &str = coluna(Left, "contabil");
 
-    let columns: Vec<&str> = vec![
-        "CNPJ Base do Remetente", // Coluna auxiliar adicionada em fn adicionar_colunas_auxiliares()
-        "CNPJ Base do Destinatário", // Coluna auxiliar adicionada em fn adicionar_colunas_auxiliares()
-    ];
-
-    let pattern: Expr = lit(r"(?i)Frete.*Venda"); // regex
-    let frete_sobre_vendas: Expr = col(contabil).str().contains(pattern, false);
+    let frete_sobre_vendas: Expr = contem(contabil, r"(?i)Frete.*Venda"); // regex
 
     // "CNPJ Base do Remetente" eq "CNPJ Base do Destinatário"
-    let operacao_de_transferencia: Expr = equal(columns[0], columns[1]);
+    let operacao_de_transferencia: Expr = equal(CNPJ_BASE_DO_REMETENTE, CNPJ_BASE_DO_DESTINATARIO);
 
     let situacao_08: Expr = operacoes_de_credito()?
         .and(frete_sobre_vendas)
         .and(operacao_de_transferencia);
 
-    println!("situacao_08: {situacao_08:?}\n");
-
-    let mensagem: Expr = concat_str(
+    registrar_glosa(
+        lazyframe,
+        8,
+        situacao_08,
         [
-            col(glosar),
-            lit("Situação 08:"),
             lit("Frete sobre Vendas em Operações de Transferência ou Remessa."),
-            lit(
-                "Somente o frete na operação de venda gera crédito (art. 3º, IX, da Lei nº 10.833/2003); a transferência não é venda.",
-            ),
-            lit(
-                "Conforme art. 176, § 2º, V, da IN RFB nº 2.121/2022, Parecer Normativo Cosit nº 5/2018 (item 56) e Súmula CARF nº 217:",
-            ),
+            lit("Somente o frete na operação de venda gera crédito (art. 3º, IX, da"),
+            lit("Lei nº 10.833/2003); a transferência não é venda."),
+            lit("Conforme art. 176, § 2º, V, da IN RFB nº 2.121/2022, Parecer Normativo"),
+            lit("Cosit nº 5/2018 (item 56) e Súmula CARF nº 217:"),
             lit("Não são considerados insumos os serviços de transporte de produtos"),
             lit("acabados realizados em ou entre estabelecimentos da pessoa jurídica."),
-            lit("&"),
         ],
-        " ",
-        true,
-    );
-
-    let lf_result: LazyFrame = aplicar_situacao(lazyframe, situacao_08, mensagem, lit(0))?;
-
-    Ok(lf_result)
+        lit(0),
+    )
 }
 
 /// **Situation 09:** Advertising and Marketing services (not considered essential inputs).
 fn analisar_situacao09(lazyframe: LazyFrame) -> JoinResult<LazyFrame> {
-    let glosar: &str = coluna(Middle, "glosar");
-    let item_descricao: &str = coluna(Left, "item_desc");
-    let escri_contabil: &str = coluna(Left, "contabil");
-
     let padrao = r"(?i)Marketing|MKT|Propaganda|Veiculacao";
 
-    let condicao1: Expr = contem(item_descricao, padrao);
-    let condicao2: Expr = contem(escri_contabil, padrao);
+    let situacao_09: Expr = operacoes_de_credito()?.and(item_ou_conta_contem(padrao));
 
-    let situacao_09: Expr = operacoes_de_credito()?.and(condicao1.or(condicao2));
-
-    println!("situacao_09: {situacao_09:?}\n");
-
-    let mensagem: Expr = concat_str(
+    registrar_glosa(
+        lazyframe,
+        9,
+        situacao_09,
         [
-            col(glosar),
-            lit("Situação 09:"),
             lit("Despesas com Propaganda, Publicidade e Marketing."),
-            lit(
-                "Os gastos com Serviço de Propaganda e Marketing não são insumos geradores de crédito das Contribuições",
-            ),
-            lit(
-                "segundo os critérios da essencialidade ou da relevância (art. 3º, II, das Leis nº 10.637/2002 e nº 10.833/2003;",
-            ),
-            lit(
-                "STJ, REsp nº 1.221.170/PR, Tema 779; Parecer Normativo Cosit nº 5/2018, itens 8 e 18; art. 176, § 2º, XI, da IN RFB nº 2.121/2022 (itens consumidos em operações comerciais)).",
-            ),
-            lit("&"),
+            lit("Os gastos com Serviço de Propaganda e Marketing não são insumos geradores"),
+            lit("de crédito das Contribuições"),
+            lit("segundo os critérios da essencialidade ou da relevância (art. 3º, II, das"),
+            lit("Leis nº 10.637/2002 e nº 10.833/2003;"),
+            lit("STJ, REsp nº 1.221.170/PR, Tema 779; Parecer Normativo Cosit nº 5/2018,"),
+            lit("itens 8 e 18; art. 176, § 2º, XI, da IN RFB nº 2.121/2022 (itens consumidos"),
+            lit("em operações comerciais))."),
         ],
-        " ",
-        true,
-    );
-
-    let lf_result: LazyFrame = aplicar_situacao(lazyframe, situacao_09, mensagem, lit(0))?;
-
-    Ok(lf_result)
+        lit(0),
+    )
 }
 
 /// **Situation 10:** Disallows credits on Nullification, Samples, Gifts or Return of Containers.
 fn analisar_situacao10(lazyframe: LazyFrame) -> JoinResult<LazyFrame> {
-    let glosar: &str = coluna(Middle, "glosar");
     let origem_do_item: &str = coluna(Right, "origem"); // "Registro de Origem do Item : NF Item (Todos)"
     let descricao_cfop: &str = coluna(Right, "descricao_cfop");
 
-    let pattern1: Expr = lit(r"(?i)CTe");
-    let pattern2: Expr = lit(r"(?i)Anula|Amostra|Brinde|Vasilhame");
-    let pattern3: Expr = lit(r"(?i)Simb|Venda|Compra|Export");
-
-    let condicao1: Expr = col(origem_do_item).str().contains(pattern1, false);
-    let condicao2: Expr = col(descricao_cfop).str().contains(pattern2, false);
-    let condicao3: Expr = col(descricao_cfop).str().contains(pattern3, false);
+    let condicao1: Expr = contem(origem_do_item, r"(?i)CTe");
+    let condicao2: Expr = contem(descricao_cfop, r"(?i)Anula|Amostra|Brinde|Vasilhame");
+    let condicao3: Expr = contem(descricao_cfop, r"(?i)Simb|Venda|Compra|Export");
 
     let situacao_10: Expr = operacoes_de_credito()?.and(condicao1).and(condicao2).and(
         condicao3.not(), // crédito válido: venda com retorno simbólico de mercadoria do armazém para a empresa.
     );
 
-    println!("situacao_10: {situacao_10:?}\n");
-
-    let mensagem: Expr = concat_str(
+    registrar_glosa(
+        lazyframe,
+        10,
+        situacao_10,
         [
-            col(glosar),
-            lit("Situação 10:"),
             lit("Anulação ou Amostras e Brindes ou Retorno de Vasilhame."),
             lit("Ver coluna <Descrição CFOP : NF Item (Todos)>."),
-            lit(
-                "Sem aquisição para revenda ou utilização como insumo não há base para o crédito (art. 3º, I e II, e § 1º, I, das Leis nº 10.637/2002 e nº 10.833/2003).",
-            ),
-            lit("&"),
+            lit("Sem aquisição para revenda ou utilização como insumo não há base para o"),
+            lit("crédito (art. 3º, I e II, e § 1º, I, das Leis nº 10.637/2002 e"),
+            lit("nº 10.833/2003)."),
         ],
-        " ",
-        true,
-    );
-
-    let lf_result: LazyFrame = aplicar_situacao(lazyframe, situacao_10, mensagem, lit(0))?;
-
-    Ok(lf_result)
+        lit(0),
+    )
 }
 
 /// **Situation 11:** Labor-related activities (Food, Clothing, Transport for workers).
 fn analisar_situacao11(lazyframe: LazyFrame) -> JoinResult<LazyFrame> {
-    let glosar: &str = coluna(Middle, "glosar");
-    let item_descricao: &str = coluna(Left, "item_desc");
-    let escri_contabil: &str = coluna(Left, "contabil");
-
     let padrao = r"(?i)Vale (Refeicao|Alimentacao)|Seguro (de )?(Vida|Saude)|Plano de Saude";
 
-    let condicao1: Expr = contem(item_descricao, padrao);
-    let condicao2: Expr = contem(escri_contabil, padrao);
+    let situacao_11: Expr = operacoes_de_credito()?.and(item_ou_conta_contem(padrao));
 
-    let situacao_11: Expr = operacoes_de_credito()?.and(condicao1.or(condicao2));
-
-    println!("situacao_11: {situacao_11:?}\n");
-
-    let mensagem: Expr = concat_str(
+    registrar_glosa(
+        lazyframe,
+        11,
+        situacao_11,
         [
-            col(glosar),
-            lit("Situação 11:"),
             lit("Atividades da Mão de Obra."),
-            lit(
-                "Conforme art. 176, § 2º, VI, da IN RFB nº 2.121/2022, Parecer Normativo Cosit nº 5/2018 (itens 133 e 168, “i”) e art. 3º, II e X, das Leis nº 10.637/2002 e nº 10.833/2003,",
-            ),
-            lit(
-                "ressalvada a prestadora de serviços de limpeza, conservação e manutenção (art. 3º, X), não são considerados insumos os itens destinados",
-            ),
-            lit(
-                "a viabilizar a atividade da mão de obra empregada pela pessoa jurídica em qualquer de suas áreas, inclusive em",
-            ),
-            lit(
-                "seu processo de produção de bens ou de prestação de serviços, tais como alimentação, vestimenta, cursos, plano de saúde e seguro de vida.",
-            ),
-            lit("&"),
+            lit("Conforme art. 176, § 2º, VI, da IN RFB nº 2.121/2022, Parecer Normativo"),
+            lit("Cosit nº 5/2018 (itens 133 e 168, “i”) e art. 3º, II e X, das Leis"),
+            lit("nº 10.637/2002 e nº 10.833/2003,"),
+            lit("ressalvada a prestadora de serviços de limpeza, conservação e manutenção"),
+            lit("(art. 3º, X), não são considerados insumos os itens destinados"),
+            lit("a viabilizar a atividade da mão de obra empregada pela pessoa jurídica em"),
+            lit("qualquer de suas áreas, inclusive em"),
+            lit("seu processo de produção de bens ou de prestação de serviços, tais como"),
+            lit("alimentação, vestimenta, cursos, plano de saúde e seguro de vida."),
         ],
-        " ",
-        true,
-    );
-
-    let lf_result: LazyFrame = aplicar_situacao(lazyframe, situacao_11, mensagem, lit(0))?;
-
-    Ok(lf_result)
+        lit(0),
+    )
 }
 
 /// Chaves de acesso FICTÍCIAS de documentos fiscais inexistentes (somente exemplo).
@@ -1204,7 +1188,6 @@ const CHAVES_DE_DOCUMENTOS_INEXISTENTES: [&str; 4] = [
 
 /// **Situation 12:** Checks for non-existent Document Keys.
 fn analisar_situacao12(lazyframe: LazyFrame) -> JoinResult<LazyFrame> {
-    let glosar: &str = coluna(Middle, "glosar");
     let chave: &str = coluna(Left, "chave"); // "Chave do Documento"
 
     let series: Series = CHAVES_DE_DOCUMENTOS_INEXISTENTES
@@ -1218,25 +1201,19 @@ fn analisar_situacao12(lazyframe: LazyFrame) -> JoinResult<LazyFrame> {
 
     let situacao_12: Expr = operacoes_de_credito()?.and(chave_inexistente);
 
-    println!("situacao_12: {situacao_12:?}\n");
-
-    let mensagem: Expr = concat_str(
+    registrar_glosa(
+        lazyframe,
+        12,
+        situacao_12,
         [
-            col(glosar),
-            lit("Situação 12:"),
-            lit(
-                "Documento Fiscal inexistente conforme www.nfe.fazenda.gov.br ou www.cte.fazenda.gov.br",
-            ),
-            lit(
-                "(crédito sem documento hábil que comprove a aquisição: art. 3º, § 1º, das Leis nº 10.637/2002 e nº 10.833/2003; art. 9º, § 1º, do Decreto-Lei nº 1.598/1977).",
-            ),
-            lit("&"),
+            lit("Documento Fiscal inexistente conforme www.nfe.fazenda.gov.br ou"),
+            lit("www.cte.fazenda.gov.br"),
+            lit("(crédito sem documento hábil que comprove a aquisição: art. 3º, § 1º, das"),
+            lit("Leis nº 10.637/2002 e nº 10.833/2003; art. 9º, § 1º, do Decreto-Lei"),
+            lit("nº 1.598/1977)."),
         ],
-        " ",
-        true,
-    );
-
-    aplicar_situacao(lazyframe, situacao_12, mensagem, lit(0))
+        lit(0),
+    )
 }
 
 /// Somente os dígitos de uma coluna de texto (CNPJ, NCM etc.).
@@ -1278,39 +1255,31 @@ fn ncm_sujeito_a_substituicao_tributaria() -> Expr {
 /// (art. 3º, § 3º, I, das Leis nº 10.637/2002 e nº 10.833/2003); a operação com o próprio contribuinte
 /// não é aquisição de terceiro. Alcança apenas lançamentos sem número de documento.
 fn analisar_situacao13(lazyframe: LazyFrame) -> JoinResult<LazyFrame> {
-    let glosar: &str = coluna(Middle, "glosar");
     let cnpj_particip: &str = coluna(Left, "cnpj_particip");
     let num_doc: &str = coluna(Left, "num_doc");
 
     let situacao_13: Expr = operacoes_de_credito()?
         .and(participante_e_o_proprio_contribuinte())
         .and(col(num_doc).is_null())
-        .and(devolucao_de_venda()?.not())
-        .and(operacao_de_importacao().not());
+        .and(aquisicao_no_pais()?);
 
-    println!("situacao_13: {situacao_13:?}\n");
-
-    let mensagem: Expr = concat_str(
+    registrar_glosa(
+        lazyframe,
+        13,
+        situacao_13,
         [
-            col(glosar),
-            lit("Situação 13:"),
             lit("Participante da operação é o próprio contribuinte."),
             lit("O CNPJ do participante"),
             col(cnpj_particip),
-            lit(
-                "tem o mesmo CNPJ Base do estabelecimento declarante: não há aquisição de terceiro",
-            ),
+            lit("tem o mesmo CNPJ Base do estabelecimento declarante: não há aquisição de"),
+            lit("terceiro"),
             lit("(art. 3º, § 3º, I, das Leis nº 10.637/2002 e nº 10.833/2003)."),
             lit("Além disto,"),
             lit(num_doc),
             lit("não foi informado."),
-            lit("&"),
         ],
-        " ",
-        true,
-    );
-
-    aplicar_situacao(lazyframe, situacao_13, mensagem, lit(0))
+        lit(0),
+    )
 }
 
 /// **Situation 14:** Disallows credits on purchases for resale of goods subject to tax substitution.
@@ -1324,33 +1293,30 @@ fn analisar_situacao13(lazyframe: LazyFrame) -> JoinResult<LazyFrame> {
 /// A identificação é feita pelo prefixo do NCM ([`NCM_SUBSTITUICAO_TRIBUTARIA`])
 /// e pela natureza "01 - Aquisição de Bens para Revenda".
 fn analisar_situacao14(lazyframe: LazyFrame) -> JoinResult<LazyFrame> {
-    let glosar: &str = coluna(Middle, "glosar");
     let ncm: &str = coluna(Left, "ncm");
 
     let situacao_14: Expr = operacoes_de_credito()?.and(revenda_de_substituicao_tributaria()?);
 
-    println!("situacao_14: {situacao_14:?}\n");
-
-    let mensagem: Expr = concat_str(
+    registrar_glosa(
+        lazyframe,
+        14,
+        situacao_14,
         [
-            col(glosar),
-            lit("Situação 14:"),
             lit("Aquisição para revenda de mercadoria sujeita à substituição tributária."),
             lit("O NCM"),
             col(ncm),
-            lit(
-                "refere-se a mercadoria cuja revenda é tributada por substituição tributária, com a contribuição exigida na origem,",
-            ),
-            lit(
-                "sem direito a crédito na aquisição para revenda (art. 3º, I, das Leis nº 10.637/2002 e nº 10.833/2003; art. 160, II, “a”, e arts. 15 e 16 da IN RFB nº 2.121/2022). A receita sujeita à substituição tributária permanece no regime cumulativo (art. 8º, VII, “b”, da Lei nº 10.637/2002 e art. 10, VII, “b”, da Lei nº 10.833/2003). Bases da substituição: art. 3º da LC nº 70/1991 (cigarros) e art. 43 da MP nº 2.158-35/2001 (motocicletas, nas vendas a comerciante varejista).",
-            ),
-            lit("&"),
+            lit("refere-se a mercadoria cuja revenda é tributada por substituição"),
+            lit("tributária, com a contribuição exigida na origem,"),
+            lit("sem direito a crédito na aquisição para revenda (art. 3º, I, das Leis"),
+            lit("nº 10.637/2002 e nº 10.833/2003; art. 160, II, “a”, e arts. 15 e 16 da IN"),
+            lit("RFB nº 2.121/2022). A receita sujeita à substituição tributária permanece"),
+            lit("no regime cumulativo (art. 8º, VII, “b”, da Lei nº 10.637/2002 e art. 10,"),
+            lit("VII, “b”, da Lei nº 10.833/2003). Bases da substituição: art. 3º da LC"),
+            lit("nº 70/1991 (cigarros) e art. 43 da MP nº 2.158-35/2001 (motocicletas, nas"),
+            lit("vendas a comerciante varejista)."),
         ],
-        " ",
-        true,
-    );
-
-    aplicar_situacao(lazyframe, situacao_14, mensagem, lit(0))
+        lit(0),
+    )
 }
 
 /// **Situation 15:** Transfers between establishments of the same company are not purchases.
@@ -1358,13 +1324,15 @@ fn analisar_situacao15(lazyframe: LazyFrame) -> JoinResult<LazyFrame> {
     let situacao_15: Expr =
         operacoes_de_credito()?.and(cfop_de_entrada_em(&CFOP_DE_TRANSFERENCIA)?);
 
-    println!("situacao_15: {situacao_15:?}\n");
-
-    glosar_integralmente(
+    registrar_glosa(
         lazyframe,
+        15,
         situacao_15,
-        "Situação 15:",
-        "Transferência entre estabelecimentos da pessoa jurídica: não há aquisição (art. 3º, I e II, e § 3º, I, das Leis nº 10.637/2002 e nº 10.833/2003).",
+        [
+            lit("Transferência entre estabelecimentos da pessoa jurídica: não há aquisição"),
+            lit("(art. 3º, I e II, e § 3º, I, das Leis nº 10.637/2002 e nº 10.833/2003)."),
+        ],
+        lit(0),
     )
 }
 
@@ -1372,13 +1340,15 @@ fn analisar_situacao15(lazyframe: LazyFrame) -> JoinResult<LazyFrame> {
 fn analisar_situacao16(lazyframe: LazyFrame) -> JoinResult<LazyFrame> {
     let situacao_16: Expr = operacoes_de_credito()?.and(cfop_de_entrada_em(&CFOP_SEM_AQUISICAO)?);
 
-    println!("situacao_16: {situacao_16:?}\n");
-
-    glosar_integralmente(
+    registrar_glosa(
         lazyframe,
+        16,
         situacao_16,
-        "Situação 16:",
-        "Entrada sem aquisição onerosa, conforme o CFOP escriturado (art. 3º, § 1º, I, e § 2º, II, das Leis nº 10.637/2002 e nº 10.833/2003).",
+        [
+            lit("Entrada sem aquisição onerosa, conforme o CFOP escriturado (art. 3º, § 1º,"),
+            lit("I, e § 2º, II, das Leis nº 10.637/2002 e nº 10.833/2003)."),
+        ],
+        lit(0),
     )
 }
 
@@ -1396,16 +1366,17 @@ fn analisar_situacao17(lazyframe: LazyFrame) -> JoinResult<LazyFrame> {
     let situacao_17: Expr = operacoes_de_credito()?
         .and(cst_50_a_56()?)
         .and(pessoa_fisica)
-        .and(devolucao_de_venda()?.not())
-        .and(operacao_de_importacao().not());
+        .and(aquisicao_no_pais()?);
 
-    println!("situacao_17: {situacao_17:?}\n");
-
-    glosar_integralmente(
+    registrar_glosa(
         lazyframe,
+        17,
         situacao_17,
-        "Situação 17:",
-        "Aquisição de pessoa física: não gera crédito básico (art. 3º, § 3º, I, das Leis nº 10.637/2002 e nº 10.833/2003).",
+        [
+            lit("Aquisição de pessoa física: não gera crédito básico (art. 3º, § 3º, I, das"),
+            lit("Leis nº 10.637/2002 e nº 10.833/2003)."),
+        ],
+        lit(0),
     )
 }
 
@@ -1413,30 +1384,24 @@ fn analisar_situacao17(lazyframe: LazyFrame) -> JoinResult<LazyFrame> {
 ///
 /// Não altera a base de cálculo: a reclassificação do CST ocorre na aba "EFD (após auditoria)".
 fn analisar_situacao18(lazyframe: LazyFrame) -> JoinResult<LazyFrame> {
-    let glosar: &str = coluna(Middle, "glosar");
     let valor_bc: &str = coluna(Left, "valor_bc");
 
     let situacao_18: Expr = operacoes_de_credito()?
         .and(revenda_com_credito_nao_tributado()?)
         .and(col(valor_bc).gt(lit(0)));
 
-    println!("situacao_18: {situacao_18:?}\n");
-
-    let mensagem: Expr = concat_str(
+    registrar_glosa(
+        lazyframe,
+        18,
+        situacao_18,
         [
-            col(glosar),
-            lit("Situação 18:"),
-            lit("Bens para revenda não gera direito a ressarcimento (art. 3º, §§ 7º a 9º,"),
+            lit("Bens para revenda não geram direito a ressarcimento (art. 3º, §§ 7º a 9º,"),
             lit("das Leis nº 10.637/2002 e nº 10.833/2003; art. 16 da Lei nº 11.116/2005)."),
             lit("Sem alterar os valores da base de cálculo, foi realizada a"),
-            lit("reclassificação para o CST 50 (ou 54, havendo exportação),"),
-            lit("&"),
+            lit("reclassificação para o CST 50 (ou 54, havendo exportação)."),
         ],
-        " ",
-        true,
-    );
-
-    aplicar_situacao(lazyframe, situacao_18, mensagem, col(valor_bc))
+        col(valor_bc),
+    )
 }
 
 /// Helper function to update the 'glosar' message column and reset 'valor_bc' if a condition is met.
@@ -1501,7 +1466,7 @@ mod tests_situacoes_02_03_e_07;
 mod tests_situacoes_13_e_14;
 
 /// Run tests with:
-/// cargo test -- --show-output tests_glosas_ripa
+/// cargo test -- --show-output situacoes_15_a_18
 #[cfg(test)]
 #[path = "tests/situacoes_15_a_18.rs"]
 mod situacoes_15_a_18;
@@ -1529,3 +1494,9 @@ mod tests_glosar_base_de_calculo;
 #[cfg(test)]
 #[path = "tests/glosar_safeguards.rs"]
 mod tests_glosar_safeguards;
+
+/// Run tests with:
+/// cargo test -- --show-output tests_situacoes_03_e_07
+#[cfg(test)]
+#[path = "tests/situacoes_03_e_07.rs"]
+mod tests_situacoes_03_e_07;
