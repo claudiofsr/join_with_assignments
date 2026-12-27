@@ -2,16 +2,14 @@
 
 use super::*;
 
-/// Pares obtidos para `efd` e `nfe`, exibidos com os respectivos valores.
+#[path = "exibicao.rs"]
+mod exibicao;
+use exibicao::{Item, parear_e_exibir};
+
+/// Pareia somente por valores (sem NCM) e exibe as matrizes.
 fn parear(efd: &[f64], nfe: &[f64]) -> JoinResult<Vec<(usize, usize)>> {
-    let pares = munkres_assignments(efd, nfe)?;
-    for &(i, j) in &pares {
-        println!(
-            "efd[{i}] = {:>8.2}  <->  nfe[{j}] = {:>8.2}",
-            efd[i], nfe[j]
-        );
-    }
-    Ok(pares)
+    let sem_ncm = |valores: &[f64]| valores.iter().map(|&v| (v, "")).collect::<Vec<Item>>();
+    parear_e_exibir(&sem_ncm(efd), &sem_ncm(nfe))
 }
 
 const MENOR: [f64; 5] = [35.2, 2.34, 0.1, 22.6, 99.03];
@@ -43,18 +41,74 @@ fn munkres_assignments_example03_listas_vazias() -> JoinResult<()> {
 }
 
 #[test]
+fn munkres_assignments_example04_mesma_quantidade() -> JoinResult<()> {
+    let maior = [20.01, 2.34, 5.0, 35.2, 456.04];
+    assert_eq!(
+        parear(&MENOR, &maior)?,
+        [(0, 3), (1, 1), (2, 2), (3, 0), (4, 4)]
+    );
+    Ok(())
+}
+
+#[test]
+fn munkres_assignments_example05_dois_por_dois() -> JoinResult<()> {
+    assert_eq!(parear(&[2.34, 0.1], &[2.34, 5.0])?, [(0, 0), (1, 1)]);
+    Ok(())
+}
+
+#[test]
+fn munkres_assignments_example06_valores_repetidos() -> JoinResult<()> {
+    let efd = [
+        20.01, 35.2, 2.34, 5.0, 35.2, 2.34, -15.2, 35.2, 35.2, 47.65, 2.36,
+    ];
+    let nfe = [35.2, 2.34, 0.1, 22.6, 99.03, 35.2, 2.35];
+    let pares = parear(&efd, &nfe)?;
+    assert_eq!(pares.len(), nfe.len());
+    // Os três valores com correspondente exato ficam com diferença zero.
+    let exatos = pares.iter().filter(|&&(i, j)| efd[i] == nfe[j]).count();
+    assert_eq!(exatos, 3);
+    Ok(())
+}
+
+#[test]
 fn valores_nao_finitos_sao_recusados() {
     for invalido in [f64::NAN, f64::INFINITY, 1e300] {
-        assert!(munkres_assignments(&[1.0, invalido], &[1.0, 2.0]).is_err());
+        assert!(munkres_assignments(&[1.0, invalido], &[1.0, 2.0], |_, _| false).is_err());
     }
 }
 
+/// Itens de mesmo valor e NCM diferentes: o NCM decide o par.
+#[test]
+fn munkres_assignments_example07_desempate_por_ncm() -> JoinResult<()> {
+    let efd = [(50.0, "2222.22.22"), (50.0, "1111.11.11")];
+    let nfe = [
+        (50.0, "1111.11.11"),
+        (50.0, "3333.33.33"),
+        (50.0, "2222.22.22"),
+    ];
+    assert_eq!(parear_e_exibir(&efd, &nfe)?, [(0, 2), (1, 0)]);
+    Ok(())
+}
+
+/// O NCM nunca prevalece sobre o valor, nem por um centavo.
+#[test]
+fn munkres_assignments_example08_valor_prevalece_sobre_ncm() -> JoinResult<()> {
+    let efd = [(10.00, "1111.11.11"), (20.00, "2222.22.22")];
+    let nfe = [
+        (10.00, "2222.22.22"),
+        (10.01, "1111.11.11"),
+        (20.00, "1111.11.11"),
+    ];
+    assert_eq!(parear_e_exibir(&efd, &nfe)?, [(0, 0), (1, 2)]);
+    Ok(())
+}
+
 /// Menor custo total por força bruta, com `linhas <= colunas`.
-fn menor_custo(pesos: &Matrix<i64>, linha: usize, usadas: &mut [bool]) -> i64 {
+fn menor_custo(pesos: &Matrix<i128>, linha: usize, usadas: &mut [bool]) -> i128 {
     if linha == pesos.rows {
         return 0;
     }
-    let mut menor = i64::MAX;
+    let mut menor = i128::MAX;
     for coluna in 0..pesos.columns {
         if !usadas[coluna] {
             usadas[coluna] = true;
@@ -74,19 +128,23 @@ fn atribuicao_tem_custo_minimo_em_casos_pseudoaleatorios() -> JoinResult<()> {
         (semente >> 33) % limite
     };
 
-    for _ in 0..500 {
+    // Poucos valores e NCM distintos provocam muitos empates.
+    for caso in 0..1000 {
+        let limite = if caso % 2 == 0 { 2000 } else { 4 };
         let (m, n) = (1 + sortear(6), 1 + sortear(6));
-        let efd: Vec<f64> = (0..m).map(|_| sortear(2000) as f64 / 100.0).collect();
-        let nfe: Vec<f64> = (0..n).map(|_| sortear(2000) as f64 / 100.0).collect();
+        let efd: Vec<f64> = (0..m).map(|_| sortear(limite) as f64 / 100.0).collect();
+        let nfe: Vec<f64> = (0..n).map(|_| sortear(limite) as f64 / 100.0).collect();
+        let ncm_efd: Vec<u64> = (0..m).map(|_| sortear(3)).collect();
+        let ncm_nfe: Vec<u64> = (0..n).map(|_| sortear(3)).collect();
+        let mesmo_ncm = |i: usize, j: usize| ncm_efd[i] == ncm_nfe[j];
 
-        let pares = munkres_assignments(&efd, &nfe)?;
+        let pares = munkres_assignments(&efd, &nfe, mesmo_ncm)?;
         assert_eq!(pares.len(), efd.len().min(nfe.len()));
 
-        let (linhas, colunas) = if m > n { (&nfe, &efd) } else { (&efd, &nfe) };
-        let pesos = matriz_de_pesos(linhas, colunas)?;
-        let obtido: i64 = pares
+        let pesos = matriz_de_pesos(&efd, &nfe, mesmo_ncm)?;
+        let obtido: i128 = pares
             .iter()
-            .map(|&(i, j)| pesos[if m > n { (j, i) } else { (i, j) }])
+            .map(|&(i, j)| pesos[posicao(&efd, &nfe, i, j)])
             .sum();
 
         let mut usadas = vec![false; pesos.columns];

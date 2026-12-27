@@ -69,6 +69,7 @@ fn groupby_fazyframe_a(lazyframe: LazyFrame) -> PolarsResult<LazyFrame> {
     let chave = coluna(Left, "chave");
     let count_lines = coluna(Left, "count_lines");
     let valor_item = coluna(Left, "valor_item");
+    let ncm = coluna(Left, "ncm");
     let period_count = "Nº de Períodos";
 
     let lf_groupby_chave_efd: LazyFrame = lazyframe
@@ -78,6 +79,7 @@ fn groupby_fazyframe_a(lazyframe: LazyFrame) -> PolarsResult<LazyFrame> {
             col(chave),
             col(count_lines),
             col(valor_item),
+            col(ncm),
         ])
         .filter(col(periodo_de_apuracao).is_not_null())
         .filter(col(chave).is_not_null())
@@ -86,7 +88,11 @@ fn groupby_fazyframe_a(lazyframe: LazyFrame) -> PolarsResult<LazyFrame> {
         // Obter possível escrituração na EFD da mesma chave em múltiplos períodos.
         // Agrupar por col(periodo_de_apuracao) e col(chave).
         .group_by([col(periodo_de_apuracao), col(chave)])
-        .agg([col(count_lines), col(valor_item).alias(VALORES_EFD)]);
+        .agg([
+            col(count_lines),
+            col(valor_item).alias(VALORES_EFD),
+            col(ncm),
+        ]);
 
     println!("Group information according to column '{periodo_de_apuracao}' and '{chave}'");
     println!(
@@ -126,17 +132,29 @@ fn groupby_fazyframe_b(lazyframe: LazyFrame) -> PolarsResult<LazyFrame> {
     let count_lines = coluna(Right, "count_lines");
     let valor_item = coluna(Right, "valor_item");
 
+    let ncm = coluna(Right, "ncm");
+
     let pattern: Expr = lit(r"(?i)NFe"); // expressão regular
     let is_nfe: Expr = col(origem).str().contains(pattern, false);
 
     let lf_groupby_chave_nfe: LazyFrame = lazyframe
-        .select([col(chave), col(origem), col(count_lines), col(valor_item)])
+        .select([
+            col(chave),
+            col(origem),
+            col(count_lines),
+            col(valor_item),
+            col(ncm),
+        ])
         .filter(col(chave).is_not_null())
         .filter(col(count_lines).is_not_null())
         .filter(col(valor_item).is_not_null())
         .filter(when(is_nfe).then(col(valor_item).gt(0)).otherwise(true))
         .group_by([col(chave)])
-        .agg([col(count_lines), col(valor_item).alias(VALORES_NFE)]);
+        .agg([
+            col(count_lines),
+            col(valor_item).alias(VALORES_NFE),
+            col(ncm),
+        ]);
 
     println!("Group information according to column '{chave}'");
     println!(

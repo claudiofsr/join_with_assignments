@@ -90,6 +90,8 @@ features = ["constant_memory", "chrono", "polars", "ryu", "zmij", "zlib"]
 
 # Dependencies ONLY needed for testing
 [dev-dependencies]
+colored = "3.1"
+tabled = { version = "0.22", features = ["ansi"] }
 serde_json = "1.0"
 tempfile = "3.27"
 

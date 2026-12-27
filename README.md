@@ -112,8 +112,12 @@ que encontra o pareamento de custo mínimo.
    `m <= n`. Os itens excedentes da lista maior ficam sem par.
 
 Diferenças menores que R$ 1,00 pesam menos que as demais, o que favorece os valores quase
-iguais. **Atenção:** quando há itens de mesmo valor com NCM diferentes, o pareamento entre eles
-é arbitrário, pois só os valores são comparados. Confira esses casos antes de glosar por NCM.
+iguais.
+
+**Desempate por NCM.** Entre os pareamentos de mesmo custo de valores, vale o que reúne mais
+itens de NCM idêntico. O NCM nunca compensa diferença de valores, nem de um centavo.
+**Atenção:** se os itens de mesmo valor têm NCM diferentes dos escriturados, a escolha entre
+eles continua arbitrária. Confira esses casos antes de glosar por NCM.
 
 Para ver o algoritmo em ação:
 

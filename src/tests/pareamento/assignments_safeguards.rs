@@ -42,6 +42,7 @@ fn groupby_fazyframe_b_filtra_itens_nfe_nao_positivos() -> JoinResult<()> {
         coluna(Right, "origem") => ["NFe", "NFe", "CTe"],
         coluna(Right, "count_lines") => [0u32, 1, 2],
         coluna(Right, "valor_item") => [10.0, 0.0, 0.0],
+        coluna(Right, "ncm") => ["1111.11.11", "1111.11.11", "2222.22.22"],
     ]?;
     let out = groupby_fazyframe_b(df.lazy())?
         .sort([coluna(Right, "chave")], Default::default())
