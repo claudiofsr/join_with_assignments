@@ -5,119 +5,102 @@ use join_with_assignments::*;
 use polars::prelude::*;
 
 /*
-Example of use:
-    // Padronizar dados iniciais:
-    unique -meitwcdkfv 'Info da Receita sobre o Contribuinte.csv' > nfe_float64.csv
+Comandos úteis durante o desenvolvimento:
 
-    clear && cargo test -- --nocapture
-    clear && cargo run -- --help
-    cargo fmt --all -- --check
-    rustfmt src/excel.rs
+    cargo fmt && cargo clippy --all-targets && cargo test
+    cargo test -- --show-output
     cargo doc --open
-    cargo b -r && cargo install --path=.
+    cargo run -- -X
+    cargo install --path .
 
-    cat ~/.config/join_with_assignments/default-config.toml
-    rm -v  ~/.config/join_with_assignments/default-config.toml
-    join_with_assignments -1 'Info do Contribuinte EFD Contribuicoes.csv' -2 nfe_float64.csv -a '|' -b ';' -d ';' -c true -p true
+Inspeção dos arquivos gerados com o Boring Data Tool (bdt):
+<https://github.com/andygrove/bdt>
 
-    cargo run -- -1 'Dados - An/Info do Contribuinte EFD Contribuicoes.csv' -2 'Dados - An/nfe_float64.csv' -c true -p true -r true -s 201601 -f 201612
-    cargo run -- -1 'Dados - Ar/Info do Contribuinte EFD Contribuicoes.csv' -2 'Dados - Ar/nfe_float64.csv' -c true -p true -r true -s 202110 -f 202309
-
-    join_with_assignments -1 'Dados - An/Info do Contribuinte EFD Contribuicoes.csv' -2 'Dados - An/nfe_float64.csv' -c true -p true -r true -s 201601 -f 201612
-    join_with_assignments -1 'Dados - Ar/Info do Contribuinte EFD Contribuicoes.csv' -2 'Dados - Ar/nfe_float64.csv' -c true -p true -r true -s 202110 -f 202309
-
-    // Verificação dos arquivos:
-    sha512sum df*.csv "Dados - Nd/"df*.csv
-    b3sum df*.csv "Dados - Nd/"df*.csv
-
-    file1="df_itens_de_docs_fiscais_result.csv"
-    file2="Dados - Nd/df_itens_de_docs_fiscais_result.csv"
-    diff $file1 $file2
-    line=1
-    diff <(head -n $line $file1 | tail -n 1) <(head -n $line $file2 | tail -n 1)
-    meld $file1 $file2&
-
-    // Boring Data Tool (bdt): <https://github.com/andygrove/bdt>
     bdt schema df_itens_de_docs_fiscais_result.parquet
-    bdt schema df_consolidacao_natureza_da_bcalc.parquet
     bdt count --table df_itens_de_docs_fiscais_result.parquet
 */
 
-fn main() -> JoinResult<()> {
-    if let Err(error) = run() {
-        eprintln!("Operation failed!\n{}", error);
-        std::process::exit(1); // Explicitly exit with failure code
+fn main() {
+    if let Err(erro) = executar() {
+        eprintln!("A operação falhou!\n{erro}");
+        std::process::exit(1);
     }
-    Ok(())
 }
 
-fn run() -> JoinResult<()> {
+/// Fluxo principal: leitura, pareamento, apuração, glosas e gravação.
+fn executar() -> JoinResult<()> {
+    // Antes de limpar a tela: --help e --exemplos apenas imprimem e encerram.
+    let args: Arguments = Arguments::ler();
+
     clear_terminal_screen();
     configure_the_environment();
     show_sysinfo()?;
 
-    let args: Arguments = Arguments::build()?;
-    let timer = ExecutionTime::start();
+    let args: Arguments = args.completar()?;
+    let cronometro = ExecutionTime::start();
 
-    let df_itens_de_docs_fiscais: DataFrame = get_dataframe_after_assignments(&args)?;
+    let df_itens: DataFrame = get_dataframe_after_assignments(&args)?;
 
-    let df_consolidacao_natureza_da_bcalc: DataFrame =
-        obter_consolidacao_nat(&df_itens_de_docs_fiscais, false)?;
+    let df_consolidacao: DataFrame = obter_consolidacao_nat(&df_itens, false)?;
 
-    let df_itens_de_docs_fiscais_result: DataFrame = glosar_bc(&df_itens_de_docs_fiscais, &args)?;
+    let df_itens_auditados: DataFrame = glosar_bc(&df_itens, &args)?;
 
-    let df_consolidacao_natureza_da_bcalc_result: DataFrame =
-        obter_consolidacao_nat(&df_itens_de_docs_fiscais_result, true)?;
+    let df_consolidacao_auditada: DataFrame = obter_consolidacao_nat(&df_itens_auditados, true)?;
 
-    // Add column from one dataframe to another.
-    let df_joined: DataFrame =
-        integrate_and_sort_column(df_itens_de_docs_fiscais, df_itens_de_docs_fiscais_result)?;
+    // Reúne a base de cálculo declarada e a auditada no mesmo DataFrame.
+    let df_unificado: DataFrame = integrate_and_sort_column(df_itens, df_itens_auditados)?;
 
-    let df_filtered = apply_filter(df_joined, &args)?;
+    let df_filtrado: DataFrame = apply_filter(df_unificado, &args)?;
 
-    let df_itens_de_docs_fiscais_result = conditionally_remove_null_columns(df_filtered, &args)?;
+    let df_itens_final: DataFrame = conditionally_remove_null_columns(df_filtrado, &args)?;
 
-    let dataframes: Vec<DataFrame> = [
-        df_itens_de_docs_fiscais_result,
-        df_consolidacao_natureza_da_bcalc,
-        df_consolidacao_natureza_da_bcalc_result,
-    ]
-    .into_iter()
-    .map(|mut df| {
-        // Necessário antes de usar PolarsXlsxWriter::new()
-        df.rechunk_mut();
-        df
-    })
-    .collect();
-
-    let basenames: [&str; 3] = [
-        "df_itens_de_docs_fiscais_result",
-        "df_consolidacao_natureza_da_bcalc",
-        "df_consolidacao_natureza_da_bcalc_result",
+    let saidas: [(&str, DataFrame); 3] = [
+        ("df_itens_de_docs_fiscais_result", df_itens_final),
+        ("df_consolidacao_natureza_da_bcalc", df_consolidacao),
+        (
+            "df_consolidacao_natureza_da_bcalc_result",
+            df_consolidacao_auditada,
+        ),
     ];
 
-    let iterator = dataframes.iter().zip(basenames.iter());
+    gravar_saidas(saidas, &args)?;
 
-    if args.print_parquet == Some(true) {
-        for (dataframe, basename) in iterator.clone() {
-            write_pqt(dataframe, basename)?;
+    let agora: DateTime<Local> = Local::now();
+    println!("Data: {}", agora.format("%d/%m/%Y"));
+    println!(
+        "Tempo total de execução: {}\n",
+        cronometro.get_elapsed_time()
+    );
+
+    Ok(())
+}
+
+/// Grava os DataFrames nos formatos solicitados.
+fn gravar_saidas(saidas: [(&str, DataFrame); 3], args: &Arguments) -> JoinResult<()> {
+    let (nomes, dataframes): (Vec<&str>, Vec<DataFrame>) = saidas
+        .into_iter()
+        .map(|(nome, mut df)| {
+            df.rechunk_mut(); // exigido pelo PolarsXlsxWriter
+            (nome, df)
+        })
+        .unzip();
+
+    if args.print_parquet {
+        for (nome, df) in nomes.iter().zip(&dataframes) {
+            write_pqt(df, nome)?;
         }
     }
 
-    if args.print_csv == Some(true) {
-        let delimiter: char = args.delimiter_output.unwrap_or(';');
-        for (dataframe, basename) in iterator {
-            write_csv(dataframe, basename, delimiter)?;
+    if args.print_csv {
+        let delimitador: char = args.delimiter_output.unwrap_or(';');
+        for (nome, df) in nomes.iter().zip(&dataframes) {
+            write_csv(df, nome, delimitador)?;
         }
     }
 
-    if args.print_xlsx == Some(true) {
+    if !args.no_xlsx {
         write_xlsx(&dataframes, args.memory_mode)?;
     }
-
-    let dt_local_now: DateTime<Local> = Local::now();
-    println!("Location date: {}", dt_local_now.format("%d/%m/%Y"));
-    println!("Total Execution Time: {}\n", timer.get_elapsed_time());
 
     Ok(())
 }

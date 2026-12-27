@@ -14,5 +14,5 @@ mod qualificacoes;
 pub use aplicacao_do_regime::*;
 
 #[cfg(test)]
-#[path = "../tests/regime_fiscal.rs"]
+#[path = "../tests/regime_fiscal/regime_fiscal.rs"]
 mod tests_enquadramento;

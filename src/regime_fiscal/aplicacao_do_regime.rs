@@ -103,8 +103,8 @@ são obtidas conforme código NCM e descrição dos itens.
 
 Ou seja, a legislação adicionada é resultado da função: fn(NCM, Descrição dos Itens).
 
- * `lazyframe`: The input LazyFrame.
- * `regime_fiscal`: The fiscal regime to be analyzed (e.g., AliquotaZero).
+ * `lazyframe`: LazyFrame de entrada.
+ * `regime_fiscal`: regime analisado (ex.: AliquotaZero).
 */
 fn adicionar_coluna_de_regime_fiscal(
     lazyframe: LazyFrame,
@@ -120,7 +120,7 @@ fn adicionar_coluna_de_regime_fiscal(
     let desc_col_b: &str = coluna(Right, "descricao_mercadoria"); // "Descrição da Mercadoria/Serviço : NF Item (Todos)";
     let temp_col_b: &str = "Coluna Temporária B";
 
-    // Combine null check with the entry/exit operation condition
+    // Combina a verificação de nulos com a condição de entrada ou saída.
     // Unifica o filtro de validação para as colunas temporárias geradas
     let boolean_a: Expr = operacoes_de_entrada_ou_saida()?.and(col(temp_col_a).is_not_null());
     let boolean_b: Expr = operacoes_de_entrada_ou_saida()?.and(col(temp_col_b).is_not_null());
@@ -163,8 +163,8 @@ fn adicionar_coluna_de_regime_fiscal(
 /// Trata os tipos internos da coluna `StructColumn` de forma segura, prevenindo
 /// erros de indexação ou falhas em linhas com esquemas ou valores ausentes.
 fn aplicar_regime_fiscal(col: &Column, regime_fiscal: RegimesFiscais) -> PolarsResult<Column> {
-    // Cast the input column to StructChunked to access its fields.
-    // Ensure the "dtype-struct" feature is enabled in Cargo.toml for StructChunked
+    // Converte a coluna em StructChunked para acessar os campos
+    // (exige a feature "dtype-struct" no Cargo.toml).
     let struct_chunked: &StructChunked = col.struct_()?;
     let fields = struct_chunked.fields_as_series();
 
@@ -178,14 +178,14 @@ fn aplicar_regime_fiscal(col: &Column, regime_fiscal: RegimesFiscais) -> PolarsR
     let ser_codigoncm: &Series = &fields[0];
     let ser_descricao: &Series = &fields[1];
 
-    // Get ChunkedArray<StringType> for NCM and description for efficient iteration.
+    // ChunkedArray<StringType> do NCM e da descrição, para iterar com eficiência.
     let ca_str_ncm = ser_codigoncm.str()?;
     let ca_str_dsc = ser_descricao.str()?;
 
-    // Retrieve the specific legal basis function for the given fiscal regime.
-    let base_legal = regime_fiscal.get_base_legal_fn(); // Get the specific function here
+    // Obtém a função de base legal do regime.
+    let base_legal = regime_fiscal.get_base_legal_fn(); // obtém a função específica
 
-    // Iterate over NCM and description, apply base_legal function
+    // Percorre NCM e descrição aplicando a função base_legal.
     let new_col: Column = ca_str_ncm
         .iter()
         .zip(ca_str_dsc.iter())
@@ -197,7 +197,7 @@ fn aplicar_regime_fiscal(col: &Column, regime_fiscal: RegimesFiscais) -> PolarsR
                     None
                 }
             },
-            _ => None, // Handle missing NCM or description by returning None
+            _ => None, // sem NCM ou descrição, devolve None
         })
         .collect::<StringChunked>()
         .into_column();
@@ -228,256 +228,20 @@ pub fn parse_ncm_to_u64(ncm_str: &str) -> Option<u64> {
         })
 }
 
-//----------------------------------------------------------------------------//
-//                                   Tests                                    //
-//----------------------------------------------------------------------------//
-
-/// Run tests with:
+/// Execute os testes com:
 ///
 /// `cargo test -- --show-output tests_extracao_ncm`
 #[cfg(test)]
-mod tests_extracao_ncm {
-    use super::parse_ncm_to_u64;
-
-    #[test]
-    fn test_ncm_formatado_padrao() {
-        assert_eq!(parse_ncm_to_u64("2207.10.90"), Some(22071090));
-        assert_eq!(parse_ncm_to_u64("1234-56-78"), Some(12345678));
-        assert_eq!(parse_ncm_to_u64("12.34.56.78"), Some(12345678));
-    }
-
-    #[test]
-    fn test_ncm_com_zeros_a_esquerda() {
-        assert_eq!(parse_ncm_to_u64("0302.90.00"), Some(3029000));
-        assert_eq!(parse_ncm_to_u64("00012345"), Some(12345));
-    }
-
-    #[test]
-    fn test_ncm_com_prefixos_ou_textos() {
-        assert_eq!(parse_ncm_to_u64("NCM: 12345678"), Some(12345678));
-        assert_eq!(
-            parse_ncm_to_u64("Produto Cod. 84136019 - Tipo A"),
-            Some(84136019)
-        );
-    }
-
-    #[test]
-    fn test_entradas_sem_digitos() {
-        assert_eq!(parse_ncm_to_u64("abc"), None);
-        assert_eq!(parse_ncm_to_u64(""), None);
-        assert_eq!(parse_ncm_to_u64(".-./"), None);
-    }
-
-    #[test]
-    fn test_digito_unico_e_limites() {
-        assert_eq!(parse_ncm_to_u64("0"), Some(0));
-        assert_eq!(parse_ncm_to_u64(" 7 "), Some(7));
-    }
-}
+#[path = "../tests/regime_fiscal/extracao_ncm.rs"]
+mod tests_extracao_ncm;
 
 // ----------------------------------------------------------------------------
 // TESTS
 // ----------------------------------------------------------------------------
 
-/// Run tests with:
+/// Execute os testes com:
 ///
 /// `cargo test -- --show-output regime_fiscal_tests`
 #[cfg(test)]
-mod regime_fiscal_tests {
-    use super::*; // Import everything from the parent module
-    use crate::JoinResult;
-
-    // Helper function to create a basic LazyFrame for testing
-    fn create_test_dataframe() -> PolarsResult<DataFrame> {
-        df! {
-            "Código NCM" => &["3100.00.00", "12011000", "50000000", "00000000", "22071000", "1030000"],
-            "Descrição do Item" => &["FERTILIZANTE UREIA", "Semente de Soja", "CADEIRA", "PRODUTO GENERICO", "Álcool", "Produto Crédito"],
-            "Código NCM : NF Item (Todos)" => &["31000000", "12011000", "50000000", "00000000", "22071000", "1000000"],
-            "Descrição da Mercadoria/Serviço : NF Item (Todos)" => &["UREIA AGRÍCOLA", "Muda de Milho", "MESA", "OUTRO PRODUTO", "Álcool Carburante", "Produto com Crédito"],
-            "Tipo de Operação" => &[1, 1, 1, 2, 2, 1], // operacoes_de_entrada_ou_saida
-        }
-    }
-
-    #[test]
-    fn test_adicionar_coluna_de_aliquota_zero() -> JoinResult<()> {
-        let df = create_test_dataframe()?;
-
-        // Assert that the new column not exists
-        assert!(df.column("Alíquota Zero").is_err());
-
-        let result_lf = adicionar_coluna_de_aliquota_zero(df.lazy());
-        let df = result_lf?.collect()?;
-
-        println!("df: {df}");
-
-        // Assert that the new column exists
-        assert!(df.column("Alíquota Zero").is_ok());
-
-        // Assert the values in the new column
-        let aliquota_zero_col = df.column("Alíquota Zero")?.str()?;
-
-        assert_eq!(
-            aliquota_zero_col.get(0),
-            Some(
-                "NCM 3100.00.00 : Alíquota Zero - Lei nº 10.925/2004, Art. 1º, Inciso I (Adubos ou Fertilizantes do Capítulo 31 e suas Matérias-Primas)."
-            )
-        );
-        assert_eq!(
-            aliquota_zero_col.get(1),
-            Some(
-                "NCM 12011000 : Alíquota Zero - Lei nº 10.925/2004, Art. 1º, Inciso III (Sementes destinadas à semeadura em conformidade com a Lei nº 10.711/2003)."
-            )
-        );
-        assert_eq!(aliquota_zero_col.get(2), None); // No match
-        assert_eq!(aliquota_zero_col.get(3), None); // No match
-        assert_eq!(aliquota_zero_col.get(4), None); // Match, but not for this regime
-        assert_eq!(aliquota_zero_col.get(5), None); // Match, but not for this regime
-
-        // Ensure temporary columns are dropped
-        assert!(df.column("Coluna Temporária A").is_err());
-        assert!(df.column("Coluna Temporária B").is_err());
-
-        Ok(())
-    }
-
-    #[test]
-    fn test_adicionar_coluna_de_credito_presumido() -> JoinResult<()> {
-        let df = create_test_dataframe()?;
-        let result_lf = adicionar_coluna_de_credito_presumido(df.lazy());
-        let df = result_lf?.collect()?;
-
-        println!("df: {df}");
-
-        assert!(df.column("Crédito Presumido").is_ok());
-
-        let credito_presumido_col = df.column("Crédito Presumido")?.str()?;
-
-        println!("credito_presumido_col: {credito_presumido_col:?}");
-
-        assert_eq!(
-            credito_presumido_col.get(5),
-            Some(
-                "NCM 1030000 : Crédito Presumido - Lei nº 12.350/2010, Art. 55 (Animais Vivos da Posição 01.03 e 01.05: Suínos ou Aves)."
-            )
-        );
-        assert_eq!(credito_presumido_col.get(0), None);
-        assert_eq!(credito_presumido_col.get(1), None);
-        assert_eq!(credito_presumido_col.get(2), None);
-        assert_eq!(credito_presumido_col.get(3), None);
-        assert_eq!(credito_presumido_col.get(4), None);
-
-        Ok(())
-    }
-
-    #[test]
-    fn test_adicionar_coluna_de_incidencia_monofasica() -> JoinResult<()> {
-        let df = create_test_dataframe()?;
-        let result_lf = adicionar_coluna_de_incidencia_monofasica(df.lazy());
-        let df = result_lf?.collect()?;
-
-        println!("df: {df}");
-
-        assert!(df.column("Incidência Monofásica").is_ok());
-
-        let incidencia_monofasica_col = df.column("Incidência Monofásica")?.str()?;
-
-        println!("incidencia_monofasica_col: {incidencia_monofasica_col:?}");
-
-        assert_eq!(
-            incidencia_monofasica_col.get(4),
-            Some(
-                "NCM 22071000 : Incidência Monofásica - Lei nº 9.718/1998, Art. 5º (Etanol hidratado ou anidro, conforme redação da Lei Complementar nº 214/2025)."
-            )
-        );
-        assert_eq!(incidencia_monofasica_col.get(0), None);
-        assert_eq!(incidencia_monofasica_col.get(1), None);
-        assert_eq!(incidencia_monofasica_col.get(2), None);
-        assert_eq!(incidencia_monofasica_col.get(3), None);
-        assert_eq!(incidencia_monofasica_col.get(5), None);
-
-        Ok(())
-    }
-
-    #[test]
-    fn test_adicionar_coluna_no_empty_frame() -> JoinResult<()> {
-        let df_empty = df! {
-            "Código NCM" => Vec::<&str>::new(),
-            "Descrição do Item" => Vec::<&str>::new(),
-            "Código NCM : NF Item (Todos)" => Vec::<&str>::new(),
-            "Descrição da Mercadoria/Serviço : NF Item (Todos)" => Vec::<&str>::new(),
-            "Tipo de Operação" => Vec::<i64>::new(),
-        }?;
-
-        println!("df_empty: {df_empty}");
-
-        let result_lf = adicionar_coluna_de_aliquota_zero(df_empty.lazy())?;
-        let df_result = result_lf.collect()?;
-
-        println!("df_result: {df_result}");
-
-        // For an empty frame, the column should still be created but be empty
-        assert!(df_result.column("Alíquota Zero").is_ok());
-        assert_eq!(df_result.height(), 0);
-
-        Ok(())
-    }
-
-    #[test]
-    fn test_adicionar_coluna_with_all_null_ncm_description() -> JoinResult<()> {
-        let df = df! {
-            "Código NCM" => &[None::<&str>],
-            "Descrição do Item" => &[None::<&str>],
-            "Código NCM : NF Item (Todos)" => &[None::<&str>],
-            "Descrição da Mercadoria/Serviço : NF Item (Todos)" => &[None::<&str>],
-            "Tipo de Operação" => &[1],
-        }?;
-
-        println!("df: {df}");
-
-        let result_lf = adicionar_coluna_de_aliquota_zero(df.lazy());
-        let df_result = result_lf?.collect()?;
-
-        println!("df_result: {df_result}");
-
-        let aliquota_zero_col = df_result.column("Alíquota Zero")?.str()?;
-        assert_eq!(aliquota_zero_col.get(0), None);
-
-        Ok(())
-    }
-
-    #[test]
-    fn test_operacoes_de_entrada_ou_saida_filter() -> JoinResult<()> {
-        let df = df! {
-            "Código NCM" => &["31000000", "31000000"],
-            "Descrição do Item" => &["FERTILIZANTE UREIA", "FERTILIZANTE UREIA"],
-            "Código NCM : NF Item (Todos)" => &["31000000", "31000000"],
-            "Descrição da Mercadoria/Serviço : NF Item (Todos)" => &["UREIA AGRÍCOLA", "UREIA AGRÍCOLA"],
-            // Assuming this column drives the filter
-            "Tipo de Operação" => &[1, 3], // Set to 1:Entrada e 3:Ajustes
-        }?;
-        println!("df: {df}");
-
-        // Assert that the new column not exists
-        assert!(df.column("Alíquota Zero").is_err());
-
-        let result_lf = adicionar_coluna_de_aliquota_zero(df.lazy())?;
-        let df_result = result_lf.collect()?;
-        println!("df_result: {df_result}");
-
-        // Assert that the new column exists
-        assert!(df_result.column("Alíquota Zero").is_ok());
-
-        let aliquota_zero_col = df_result.column("Alíquota Zero")?.str()?;
-        println!("aliquota_zero_col: {aliquota_zero_col:?}");
-
-        assert_eq!(
-            aliquota_zero_col.get(0),
-            Some(
-                "NCM 31000000 : Alíquota Zero - Lei nº 10.925/2004, Art. 1º, Inciso I (Adubos ou Fertilizantes do Capítulo 31 e suas Matérias-Primas)."
-            )
-        );
-        assert_eq!(aliquota_zero_col.get(1), None);
-
-        Ok(())
-    }
-}
+#[path = "../tests/regime_fiscal/aplicacao_do_regime.rs"]
+mod regime_fiscal_tests;

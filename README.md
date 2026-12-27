@@ -1,9 +1,99 @@
 # join_with_assignments
 
-Este programa alinha (pareia) dois arquivos CSV com o Polars: de um lado a escrituração da
-EFD Contribuições e, de outro, os documentos fiscais (NF-e/CT-e). O objetivo é descobrir
-qual item de um arquivo corresponde a qual item do outro, mesmo quando os valores não
-batem exatamente.
+Pareia a escrituração da **EFD Contribuições** com os **documentos fiscais** (NF-e/CT-e), apura a
+base de cálculo dos créditos de PIS/PASEP e COFINS e aponta as glosas, com o fundamento legal
+de cada uma.
+
+> As glosas são indícios automáticos para apoiar a auditoria. Cada uma deve ser conferida nos
+> documentos e na escrituração antes de constar em Despacho Decisório ou Informação Fiscal.
+
+## Instalação
+
+```bash
+git clone https://github.com/claudiofsr/join_with_assignments.git
+cd join_with_assignments
+cargo install --path .
+```
+
+## Uso
+
+```bash
+join-with-assignments -1 efd.csv -2 docs.csv                          # gera a planilha XLSX
+join-with-assignments -1 efd.csv -2 docs.csv -s 202401 -f 202412 -c -p  # também CSV e Parquet
+join-with-assignments -X                                              # exemplos completos
+```
+
+### Argumentos
+
+| Opção | Significado | Padrão |
+|---|---|---|
+| `-1`, `--file1` | CSV da EFD Contribuições | obrigatório |
+| `-2`, `--file2` | CSV dos documentos fiscais | obrigatório |
+| `-a`, `--delimiter-input-1` | delimitador da EFD (`DELIMITER_INPUT_1`) | `\|` |
+| `-b`, `--delimiter-input-2` | delimitador dos documentos (`DELIMITER_INPUT_2`) | `;` |
+| `-d`, `--delimiter-output` | delimitador dos CSV gerados (`DELIMITER_OUTPUT`) | `;` |
+| `-s`, `--date-start` | Período de Apuração inicial (`aaaamm`) | o menor da EFD |
+| `-f`, `--date-final` | Período de Apuração final (`aaaamm`) | o maior da EFD |
+| `-e`, `--excluir-saidas` | oculta as saídas (CST 01 a 49) na aba de itens | não |
+| `-o`, `--operacoes-de-creditos` | exibe só as entradas com crédito (CST 50 a 66); prevalece sobre `-e` | não |
+| `-k`, `--keep-null-columns` | mantém as colunas inteiramente vazias | não |
+| `-c`, `--print-csv` | gera CSV | não |
+| `-x`, `--no-xlsx` | não gera a planilha Excel | não |
+| `-p`, `--print-parquet` | gera Parquet | não |
+| `-m`, `--memory-mode` | `constant`, `low` ou `memory` | `low` |
+| `-q`, `--quiet` | não exibe a configuração em uso | não |
+| `-X`, `--exemplos` | exibe exemplos e encerra | |
+
+As opções sem valor são ativadas apenas pela presença (`-c`); `-c true` não é aceito.
+
+**Configuração salva.** Somente os delimitadores e `-m` são reaproveitados entre execuções, em
+`~/.config/join-with-assignments/default-config.toml`. Arquivos, período e demais opções valem
+apenas para a execução atual, para que os dados de uma auditoria não afetem a seguinte. Os
+filtros `-e` e `-o` mudam só a exibição: a apuração considera todos os lançamentos.
+
+## Entradas e saídas
+
+As duas entradas são CSV com cabeçalho; os nomes e tipos de coluna esperados estão em
+`src/esquema/columns.rs`. Datas: `aaaa-mm-dd` na EFD e `dd/mm/aaaa` nos documentos fiscais.
+Os textos vazios, `<N/D>` e `*DIVERSOS*` são tratados como nulos.
+
+Os arquivos são gravados no diretório atual, substituindo os de mesmo nome:
+
+| Arquivo | Conteúdo |
+|---|---|
+| `EFD Contribuicoes x Documentos Fiscais.xlsx` | abas Itens de Docs Fiscais, EFD (original) e EFD (após auditoria) |
+| `df_itens_de_docs_fiscais_result.{csv,parquet}` | itens pareados e glosas |
+| `df_consolidacao_natureza_da_bcalc.{csv,parquet}` | apuração conforme declarada |
+| `df_consolidacao_natureza_da_bcalc_result.{csv,parquet}` | apuração após auditoria |
+| `dataframe_situacao06a.txt`, `dataframe_situacao06b.txt` | documentos usados em mais de um período |
+
+## Situações de glosa
+
+| Nº | Situação |
+|---|---|
+| 01 | Documento fiscal cancelado |
+| 02 | Crédito extemporâneo (documento fora do período) |
+| 03 | Aquisição com alíquota zero, comprovada por NCM (e descrição) no documento pareado |
+| 04 | Frete pago pelo fornecedor somado à base |
+| 05 | ICMS, ICMS-ST e IPI na base (implementada, **desativada** em `glosar_bc`) |
+| 06 | Mesmo documento usado em mais de um Período de Apuração |
+| 07 | Revenda de bens de tributação monofásica |
+| 08 | Frete entre estabelecimentos lançado como frete sobre vendas |
+| 09 | Propaganda, publicidade e marketing |
+| 10 | Anulação, amostras, brindes e retorno de vasilhame |
+| 11 | Gastos para viabilizar a mão de obra |
+| 12 | Documento fiscal inexistente (a lista no código traz apenas chaves fictícias) |
+| 13 | Participante é o próprio contribuinte |
+| 14 | Revenda de bens sujeitos à substituição tributária |
+| 15 | Transferência entre estabelecimentos |
+| 16 | Entrada sem aquisição onerosa (CFOP) |
+| 17 | Aquisição de pessoa física |
+| 18 | Revenda reclassificada para CST 50 ou 54 (a base não muda) |
+
+A Situação 07 das bebidas frias só é aplicada a contribuinte varejista
+(constante `CONTRIBUINTE_E_VAREJISTA_DE_BEBIDAS_FRIAS`).
+
+## Pareamento (Kuhn-Munkres)
 
 **O problema do pareamento.** Para uma mesma chave de documento, cada lado pode ter vários
 itens. Precisamos ligar cada item da EFD ao item mais parecido do documento fiscal, de modo
@@ -11,31 +101,23 @@ que a soma das diferenças seja a menor possível. Esse é o clássico problema 
 (assignment problem), resolvido aqui pelo algoritmo de Kuhn-Munkres (algoritmo húngaro),
 que encontra o pareamento de custo mínimo.
 
-**Por que agrupar antes de parear.** O pareamento é feito por documento, não sobre o arquivo
-inteiro. Por isso, primeiro agrupamos as linhas pela chave de agregação e reunimos, em
-listas, os números das linhas e os valores dos itens de cada lado:
+**Como é feito.** O pareamento é por documento, e não sobre o arquivo inteiro:
 
-```rust
-let lf_groupby: LazyFrame = lazyframe
-    .group_by([col(my_table.side_a.column_aggregation)]) // a chave (ex.: chave do documento)
-    .agg([
-        col(my_table.side_a.column_count_lines), // lista: nº das linhas daquele documento
-        col(my_table.side_a.column_item_values), // lista: valores dos itens daquele documento
-    ]);
-```
+1. `src/pareamento/polars_assignments.rs` agrupa cada lado pela chave e reúne, em listas, os
+   números das linhas e os valores dos itens; o *inner join* mantém as chaves comuns.
+2. `src/pareamento/correlacao.rs` pareia os documentos em paralelo e devolve a tabela
+   (chave, linha da EFD, linha do documento). Qualquer falha interrompe a execução e informa a
+   chave: nenhum documento é ignorado em silêncio.
+3. `src/pareamento/munkres.rs` resolve a atribuição de `min(m, n)` pares, em `O(m² n)` com
+   `m <= n`. Os itens excedentes da lista maior ficam sem par.
 
-Lendo o trecho: o group_by junta todas as linhas que compartilham a mesma chave; o agg, em
-vez de somar, mantém cada coluna como uma lista por grupo. Assim, cada linha do resultado
-representa um documento e carrega duas listas — os números das linhas e os valores dos
-itens. É exatamente esse par de listas (EFD x documento fiscal) que o Kuhn-Munkres recebe
-para calcular o pareamento ótimo.
+Diferenças menores que R$ 1,00 pesam menos que as demais, o que favorece os valores quase
+iguais. **Atenção:** quando há itens de mesmo valor com NCM diferentes, o pareamento entre eles
+é arbitrário, pois só os valores são comparados. Confira esses casos antes de glosar por NCM.
 
-**Ver o algoritmo em ação.** Para acompanhar o pareamento de custo mínimo entre dois
-conjuntos de números, execute o teste com saída didática:
+Para ver o algoritmo em ação:
 
 ```bash
-git clone https://github.com/claudiofsr/join_with_assignments.git
-cd join_with_assignments
 cargo test -- --show-output munkres_assignments_example
 ```
 
@@ -75,34 +157,17 @@ No CST 50 (exclusivamente tributada) os 100.000 permanecem integrais na base e e
 - Base negativa (devoluções/estornos): a proporcionalidade preserva o sinal.
 - Arredondamento: as partes são arredondadas individualmente (4 casas; exibição com 2), podendo diferir do total em ±0,01; política de resíduo pendente de decisão.
 
-**Testes de regressão que guardam estes resultados:**
-- rateio_dos_creditos::tests_ratear_creditos — matemática do rateador (fatores 90% e 75%) e divisão por zero; imprime os DataFrames de entrada e saída (display didático).
-- consolidacao_da_natureza::tests_base_liquida_das_linhas_de_credito (src/tests/base_liquida_das_linhas_de_credito.rs) — 7 cenários: líquida no CST 53; diretas 50/51/52/60–62; rateios 54/55/56/63–66; receita zerada; RBNC zerada; subgrupo zerado; base negativa.
-- consolidacao_da_natureza::tests_base_liquida — linha de soma: base = NC e Total = líquida + excluída.
-- consolidacao_da_natureza::tests_classificar_saldo — desconto, ressarcimento e contribuição a recolher (art. 49 da IN RFB nº 2.055/2021).
-
-**Como executar apenas estes testes, com display didático:**
+**Testes de regressão que guardam estes resultados** (em `src/tests/apuracao/`): `ratear_creditos.rs`,
+`base_liquida_das_linhas_de_credito.rs`, `base_liquida.rs` e `classificar_saldo.rs`.
 
 ```bash
-# Matemática do rateio com DataFrames impressos (entrada e resultado):
-cargo test -- --show-output tests_ratear_creditos
-
-# Base líquida: soma + os 7 cenários extremos (8 testes):
-cargo test -- --show-output base_liquida
-
-# Um cenário específico:
-cargo test -- --show-output rbnc_zerada
-
-# Saldo (desconto × ressarcimento):
-cargo test -- --show-output tests_classificar_saldo
-
-# Saída ao vivo, sem captura:
-cargo test -- --nocapture tests_ratear_creditos
+cargo test -- --show-output tests_ratear_creditos   # matemática do rateio, com DataFrames impressos
+cargo test -- --show-output base_liquida            # soma e cenários extremos
+cargo test -- --show-output tests_classificar_saldo # desconto x ressarcimento
 ```
 
---show-output exibe ao final a saída dos testes aprovados; --nocapture transmite ao vivo. Os testes de src/tests/ são guardas silenciosos (apenas asserções); as tabelas didáticas de DataFrames vêm de tests_ratear_creditos.
-
-**Onde está no código:** etapa 3 e base_liquida_do_credito em consolidacao_da_natureza.rs (ratear_bc_dos_creditos_conforme_receita_segregada); o rateador em rateio_dos_creditos.rs (RateioDosCreditos).
+**Onde está no código:** `base_liquida_do_credito` em `src/apuracao/consolidacao_da_natureza.rs`
+e `RateioDosCreditos` em `src/apuracao/rateio_dos_creditos.rs`.
 
 ## Devoluções de vendas (natureza 12): CST 50, sem rateio
 
@@ -138,10 +203,37 @@ não gera crédito.
 **No programa:** a aba EFD (original) preserva o CST e o código declarados; a aba
 EFD (após auditoria) reclassifica a natureza 12 para CST 50 e código 101.
 
-**Testes que guardam o resultado:** tests_devolucao_de_vendas (original preservado × auditoria
-CST 50/101) e tests_classificar_saldo (fruição por desconto).
+**Testes que guardam o resultado:** `tests_devolucao_de_vendas` e `tests_classificar_saldo`.
+
+## Arquitetura
+
+O fluxo, orquestrado por `src/main.rs`, é:
+argumentos → leitura → pareamento → apuração → glosas → apuração auditada → gravação.
+
+```text
+src/
+├── main.rs            fluxo principal
+├── lib.rs             declara os módulos e reexporta a interface pública
+├── ambiente.rs        informações do sistema e configuração do Polars
+├── error.rs           JoinError e JoinResult
+├── cli/               argumentos e exemplos (-X)
+├── entrada/           leitura dos CSV
+├── esquema/           colunas, tipos e tabelas de descrições
+├── documentos/        chave de acesso, CNPJ, CPF, módulo 11 e modelos
+├── pareamento/        Kuhn-Munkres e correlação das linhas
+├── regime_fiscal/     alíquota zero, crédito presumido e monofásicos
+├── glosa/             filtros e Situações de glosa
+├── apuracao/          período, consolidação por natureza e rateio
+├── saida/             CSV, Parquet, Excel e tratamento das colunas
+├── utilitarios/       extensões e expressões do Polars
+└── tests/             testes, organizados pelas mesmas pastas
+```
+
+## Desenvolvimento
 
 ```bash
-cargo test -- --show-output tests_devolucao_de_vendas
-cargo test -- --show-output tests_classificar_saldo
+cargo fmt && cargo clippy --all-targets && cargo test
 ```
+
+As regras do projeto estão em `AGENTS.md`. Código, testes e documentação usam somente dados
+fictícios; dados de EFD e documentos fiscais são sigilosos e não devem ser versionados.

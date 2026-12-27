@@ -1,0 +1,308 @@
+use polars::prelude::*;
+
+use super::{VALORES_EFD, VALORES_NFE, correlacionar_linhas};
+use crate::{
+    Arguments, DataFrameExtension, EXPLODE_OPTIONS, JoinResult, LazyFrameExtension,
+    Side::{self, Left, Middle, Right},
+    coluna, formatar_ncm_expr, get_lazyframe_from_csv, normalizar_chave,
+};
+
+/// Obtém, com o Polars, o DataFrame resultante do pareamento de Munkres.
+///
+/// Um `DataFrame` é formado por colunas de mesmo comprimento.
+///
+pub fn get_dataframe_after_assignments(args: &Arguments) -> JoinResult<DataFrame> {
+    let count_lines_left = coluna(Left, "count_lines");
+    let count_lines_right = coluna(Right, "count_lines");
+
+    println!("Read LazyFrame from CSV files.");
+    let lazyframe_a: LazyFrame =
+        get_lazyframe_from_csv(args.file1.clone(), args.delimiter_input_1, Left)?
+            .with_row_index(count_lines_left, Some(0u32));
+    let lazyframe_b: LazyFrame =
+        get_lazyframe_from_csv(args.file2.clone(), args.delimiter_input_2, Right)?
+            .with_row_index(count_lines_right, Some(0u32));
+
+    println!("Format the columns to perform comparisons and sum values.\n");
+    let lazyframe_a: LazyFrame = formatar_lazyframe(lazyframe_a, Left)?;
+    let lazyframe_b: LazyFrame = formatar_lazyframe(lazyframe_b, Right)?;
+
+    let lazy_groupby_a: LazyFrame = groupby_fazyframe_a(lazyframe_a.clone())?;
+    let lazy_groupby_b: LazyFrame = groupby_fazyframe_b(lazyframe_b.clone())?;
+
+    let dataframe_joinned: DataFrame = join_lazyframes(lazy_groupby_a.clone(), lazy_groupby_b)?;
+
+    let df_correlation: DataFrame = correlacionar_linhas(&dataframe_joinned)?;
+
+    let lazyframe_c: LazyFrame =
+        join_with_interline_correlations(lazyframe_a, lazyframe_b, df_correlation)?;
+
+    let df_final: DataFrame = check_correlation_between_dataframes(lazyframe_c)?;
+
+    println!("df_final: {df_final}\n");
+
+    Ok(df_final.sort_by_columns(None)?)
+}
+
+/// Formatar colunas a fim de realizar comparações e somas de valores.
+///
+/// Aplicável aos dois lados: `Left` (EFD) e `Right` (Documentos Fiscais).
+fn formatar_lazyframe(lazyframe: LazyFrame, side: Side) -> JoinResult<LazyFrame> {
+    let count_lines = coluna(side, "count_lines");
+    let chave = coluna(side, "chave");
+    let ncm = coluna(side, "ncm");
+
+    let lazyframe: LazyFrame = lazyframe
+        .with_column(col(count_lines).cast(DataType::UInt64))
+        .with_column(normalizar_chave(chave))
+        .with_column(formatar_ncm_expr(ncm))
+        .round_float_columns(2);
+
+    // Operações lazy só são executadas ao chamar .collect().
+    Ok(lazyframe.collect()?.lazy())
+}
+
+/// Análise de Chaves (NFe, CTe) ou da união de (CNPJ + Num Doc Fiscal)
+/// de arquivos da EFD escriturado pelo contribuinte.
+fn groupby_fazyframe_a(lazyframe: LazyFrame) -> PolarsResult<LazyFrame> {
+    let periodo_de_apuracao: &str = coluna(Left, "pa");
+    let chave = coluna(Left, "chave");
+    let count_lines = coluna(Left, "count_lines");
+    let valor_item = coluna(Left, "valor_item");
+    let period_count = "Nº de Períodos";
+
+    let lf_groupby_chave_efd: LazyFrame = lazyframe
+        .clone()
+        .select([
+            col(periodo_de_apuracao),
+            col(chave),
+            col(count_lines),
+            col(valor_item),
+        ])
+        .filter(col(periodo_de_apuracao).is_not_null())
+        .filter(col(chave).is_not_null())
+        .filter(col(count_lines).is_not_null())
+        .filter(col(valor_item).is_not_null())
+        // Obter possível escrituração na EFD da mesma chave em múltiplos períodos.
+        // Agrupar por col(periodo_de_apuracao) e col(chave).
+        .group_by([col(periodo_de_apuracao), col(chave)])
+        .agg([col(count_lines), col(valor_item).alias(VALORES_EFD)]);
+
+    println!("Group information according to column '{periodo_de_apuracao}' and '{chave}'");
+    println!(
+        "groupby_fazyframe_a (informações da EFD):\n{}\n",
+        lf_groupby_chave_efd.clone().collect()?
+    );
+
+    println!(
+        "groupby_fazyframe_a (chaves utilizadas em múltiplos períodos):\n{}\n",
+        lf_groupby_chave_efd
+            .clone()
+            .group_by([col(chave)])
+            .agg([
+                // Conta em quantos Períodos de Apuração distintos cada chave aparece.
+                col(periodo_de_apuracao)
+                    .unique()
+                    .count()
+                    .alias(period_count),
+                col(VALORES_EFD).explode(EXPLODE_OPTIONS),
+                col(VALORES_EFD)
+                    .explode(EXPLODE_OPTIONS)
+                    .sum()
+                    .alias("Soma dos Valores dos Itens"),
+            ])
+            .filter(col(period_count).gt(1))
+            .collect()?
+    );
+
+    Ok(lf_groupby_chave_efd)
+}
+
+/// Análise de Chaves (NFe, CTe) de arquivos da RFB que podem ser consultados
+/// em `www.nfe.fazenda.gov.br` ou em `www.cte.fazenda.gov.br`.
+fn groupby_fazyframe_b(lazyframe: LazyFrame) -> PolarsResult<LazyFrame> {
+    let chave = coluna(Right, "chave");
+    let origem = coluna(Right, "origem");
+    let count_lines = coluna(Right, "count_lines");
+    let valor_item = coluna(Right, "valor_item");
+
+    let pattern: Expr = lit(r"(?i)NFe"); // expressão regular
+    let is_nfe: Expr = col(origem).str().contains(pattern, false);
+
+    let lf_groupby_chave_nfe: LazyFrame = lazyframe
+        .select([col(chave), col(origem), col(count_lines), col(valor_item)])
+        .filter(col(chave).is_not_null())
+        .filter(col(count_lines).is_not_null())
+        .filter(col(valor_item).is_not_null())
+        .filter(when(is_nfe).then(col(valor_item).gt(0)).otherwise(true))
+        .group_by([col(chave)])
+        .agg([col(count_lines), col(valor_item).alias(VALORES_NFE)]);
+
+    println!("Group information according to column '{chave}'");
+    println!(
+        "groupby_fazyframe_b (informações da RFB):\n{}\n",
+        lf_groupby_chave_nfe.clone().collect()?
+    );
+
+    Ok(lf_groupby_chave_nfe)
+}
+
+/// Une, pela chave, os documentos da EFD (esquerda) e os Documentos Fiscais (direita).
+///
+/// Somente as chaves presentes nos dois lados são mantidas.
+fn join_lazyframes(lazyframe_a: LazyFrame, lazyframe_b: LazyFrame) -> PolarsResult<DataFrame> {
+    let chave_efd: &str = coluna(Left, "chave");
+    let chave_nfe: &str = coluna(Right, "chave");
+
+    let dataframe: DataFrame = lazyframe_a
+        .join(
+            lazyframe_b,
+            [col(chave_efd)],
+            [col(chave_nfe)],
+            JoinType::Inner.into(),
+        )
+        .collect()?;
+
+    println!(
+        "dataframe_joinned = lazyframe_a.join(lazyframe_b, [...], JoinType::Inner)\n{dataframe}\n"
+    );
+
+    Ok(dataframe)
+}
+
+fn join_with_interline_correlations(
+    lf_a: LazyFrame,
+    lf_b: LazyFrame,
+    df_correlation: DataFrame,
+) -> PolarsResult<LazyFrame> {
+    let chave_a: &str = coluna(Left, "chave");
+    let chave_b: &str = coluna(Right, "chave");
+
+    let count_lines_a: &str = coluna(Left, "count_lines");
+    let count_lines_b: &str = coluna(Right, "count_lines");
+
+    // Com JoinType::Left, a coluna do lado esquerdo (chave_a de df_correlation) é mantida,
+    // e a coluna correspondente do lado direito (chave_b de lf_b) é descartada.
+
+    // Primeiro join: correlações com lf_b.
+    let lf_b_with_correlation: LazyFrame = df_correlation
+        .lazy()
+        .join(
+            // Duplica colunas antes do join().
+            lf_b.with_column(col(chave_b).alias(chave_a)),
+            [col(chave_a), col(count_lines_b)], // chave(s) do lado esquerdo (df_correlation)
+            [col(chave_a), col(count_lines_b)], // chave(s) do lado direito (lf_b)
+            JoinType::Left.into(),
+        )
+        .drop_columns(&[count_lines_b])?;
+
+    // Acrescenta a lf_a duas colunas de texto vazias.
+    let lf_a_prepared = lf_a.with_columns([
+        lit(NULL)
+            .alias(coluna(Middle, "verificacao"))
+            .cast(DataType::String),
+        lit(NULL)
+            .alias(coluna(Middle, "glosar"))
+            .cast(DataType::String),
+    ]);
+
+    // Segundo join: lf_a preparado com o resultado do primeiro,
+    // por `chave_a` e `count_lines_a` dos dois lados.
+    let final_lf: LazyFrame = lf_a_prepared
+        .join(
+            lf_b_with_correlation,
+            [col(chave_a), col(count_lines_a)],
+            [col(chave_a), col(count_lines_a)],
+            JoinType::Left.into(),
+        )
+        .drop_columns(&[count_lines_a])?;
+
+    Ok(final_lf)
+}
+
+fn check_correlation_between_dataframes(lazyframe: LazyFrame) -> PolarsResult<DataFrame> {
+    let delta: f64 = 0.05;
+    let chave_is_null: Expr = col(coluna(Right, "chave")).is_null();
+
+    // Informações da EFD Contribuições
+    let ncm_efd: &str = coluna(Left, "ncm"); // "Código NCM",
+    let valor_da_bcal_efd: &str = coluna(Left, "valor_bc"); // "Valor da Base de Cálculo das Contribuições";
+    let valor_do_item_efd: &str = coluna(Left, "valor_item"); // "Valor Total do Item",
+
+    let verificacao: &str = coluna(Middle, "verificacao"); // "Verificação dos Valores: EFD x Docs Fiscais";
+
+    // Informações de Docs Fiscais NFe/CTe
+    let ncm_nfe: &str = coluna(Right, "ncm"); // "Código NCM : NF Item (Todos)"
+    let valor_da_nota_proporcional_nfe: &str = coluna(Right, "valor_item"); // "Valor da Nota Proporcional : NF Item (Todos) SOMA";
+    let valor_da_base_calculo_icms_nfe: &str = coluna(Right, "valor_bc_icms"); // "ICMS: Base de Cálculo : NF Item (Todos) SOMA"
+
+    let ncm_iguais = col(ncm_efd)
+        .is_not_null()
+        .and(col(ncm_efd).eq(col(ncm_nfe)));
+
+    let valores_iguais_base_prop: Expr = (col(valor_da_bcal_efd)
+        - col(valor_da_nota_proporcional_nfe))
+    .abs()
+    .lt(lit(delta));
+    let valores_iguais_base_icms: Expr = (col(valor_da_bcal_efd)
+        - col(valor_da_base_calculo_icms_nfe))
+    .abs()
+    .lt(lit(delta));
+    let valores_iguais_item_prop: Expr = (col(valor_do_item_efd)
+        - col(valor_da_nota_proporcional_nfe))
+    .abs()
+    .lt(lit(delta));
+    let valores_iguais_item_icms: Expr = (col(valor_do_item_efd)
+        - col(valor_da_base_calculo_icms_nfe))
+    .abs()
+    .lt(lit(delta));
+
+    let dataframe: DataFrame = lazyframe
+        .with_column(
+            when(chave_is_null)
+                .then(lit(NULL))
+                .when(valores_iguais_base_prop)
+                .then(lit(
+                    "Base de Cálculo das Contribuições == Nota Proporcional",
+                ))
+                .when(valores_iguais_base_icms)
+                .then(lit(
+                    "Base de Cálculo das Contribuições == Base de Cálculo do ICMS",
+                ))
+                .when(valores_iguais_item_prop)
+                .then(lit("Valor Total do Item == Nota Proporcional"))
+                .when(valores_iguais_item_icms)
+                .then(lit("Valor Total do Item == Base de Cálculo do ICMS"))
+                .when(ncm_iguais)
+                .then(lit("Código NCN da EFD == Código NCM do Doc Fiscal"))
+                .otherwise(lit(NULL))
+                .alias(verificacao),
+        )
+        .collect()?;
+
+    Ok(dataframe)
+}
+
+/// Execute os testes com:
+/// cargo test -- --show-output tests_assignments
+#[cfg(test)]
+#[path = "../tests/pareamento/assignments.rs"]
+mod tests_assignments;
+
+/// Execute os testes com:
+/// cargo test -- --show-output tests_formatar_lazyframe
+#[cfg(test)]
+#[path = "../tests/pareamento/formatar_lazyframe.rs"]
+mod tests_formatar_lazyframe;
+
+/// Execute os testes com:
+/// cargo test -- --show-output tests_chave_alfanumerica
+#[cfg(test)]
+#[path = "../tests/pareamento/chave_alfanumerica.rs"]
+mod tests_chave_alfanumerica;
+
+/// Execute os testes com:
+/// cargo test -- --show-output tests_assignments_safeguards
+#[cfg(test)]
+#[path = "../tests/pareamento/assignments_safeguards.rs"]
+mod tests_assignments_safeguards;

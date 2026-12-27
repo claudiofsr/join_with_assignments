@@ -1,9 +1,9 @@
 [package]
-name = "join_with_assignments"
+name = "join-with-assignments"
 authors = ["Claudio F S Rodrigues <claudiofsrodrigues@gmail.com>"]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.101"
 repository = "https://github.com/claudiofsr/join_with_assignments"
 description = """
 This program pairs/aligns two files in CSV format.
@@ -13,7 +13,7 @@ https://github.com/claudiofsr/join_with_assignments\
 documentation = "https://github.com/claudiofsr/join_with_assignments"
 keywords = ["CSV", "polars", "assignment problem", "Kuhn-Munkres algorithm"]
 categories = ["command-line-utilities", "text-processing"]
-include = ["src/*.rs", "Cargo.toml", "LICENSE", "README.md"]
+include = ["src/**/*", "Cargo.toml", "LICENSE_*", "README.md"]
 license = "BSD-3-Clause"
 readme = "README.md"
 
@@ -22,7 +22,6 @@ readme = "README.md"
 [dependencies]
 chrono = { version = "0.4", features = ["serde"] }
 claudiofsr_lib = "0.20"
-colored = "3.1"
 confy = "2.0"
 execution-time = "0.3"
 pathfinding = "4.17"
@@ -30,7 +29,6 @@ rayon = "1.12"
 regex = "1.13"
 serde = { version = "1.0", features = ["derive"] }
 sysinfo = "0.40"
-tabled = { version = "0.22", features = ["ansi"] }
 thiserror = "2.0"
 toml = "1.2"
 

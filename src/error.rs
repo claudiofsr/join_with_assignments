@@ -4,38 +4,31 @@ use polars::prelude::PolarsError;
 use std::{io, path::PathBuf};
 use thiserror::Error;
 
-use crate::chave::DVError;
+use crate::DVError;
 
 /**
-Result type to simplify function signatures.
+Tipo de resultado que simplifica as assinaturas das funções,
 
-This is a custom result type that uses our custom `JoinError` for the error type.
+com o erro próprio `JoinError`.
 
-Functions can return `JoinResult<T>` and then use `?` to automatically propagate errors.
+As funções retornam `JoinResult<T>` e propagam os erros com `?`.
 */
 pub type JoinResult<T> = Result<T, JoinError>;
 
 /**
-Custom error type for join_with_assignments.
+Erro próprio do join_with_assignments.
 
-This enum defines all the possible errors that can occur in the application.
+Reúne todos os erros que a aplicação pode produzir.
 
-We use the `thiserror` crate to derive the `Error` trait and automatically
-implement `Display` using the `#[error(...)]` attribute.
+A crate `thiserror` deriva a trait `Error` e implementa `Display`
+por meio do atributo `#[error(...)]`.
 */
 #[derive(Error, Debug)]
 pub enum JoinError {
     #[error("Confy error: {0}")]
     Confy(#[from] ConfyError),
 
-    #[error("Conversion error from '{from_type}' to '{to_type}': {reason}")]
-    ConversionError {
-        from_type: String,
-        to_type: String,
-        reason: String,
-    },
-
-    // Errors encountered while parsing CSV data (e.g., inconsistent columns, invalid data).
+    // Erros de leitura do CSV (colunas inconsistentes, dados inválidos etc.).
     #[error("CSV parsing error: {0} for file {1:?}")] // Adicionado PathBuf para contexto
     CSVReadError(PolarsError, PathBuf), // Alterado para PolarsError e PathBuf
 
@@ -50,11 +43,11 @@ pub enum JoinError {
     #[error("Format error: {0}")]
     Fmt(#[from] std::fmt::Error),
 
-    #[error("Value out of i64 bounds during matrix generation: {value}")]
+    #[error("Value out of i64 bounds during weight matrix generation: {value}")]
     I64OutOfBounds { value: f64 },
 
-    // Wrapper for standard IO errors.
-    // The #[from] attribute automatically converts io::Error to JoinError::Io.
+    // Erros de entrada e saída;
+    // `#[from]` converte io::Error em JoinError::Io.
     #[error("IO error: {0}")]
     Io(#[from] io::Error),
 
@@ -84,13 +77,13 @@ pub enum JoinError {
         slice_b_len: usize,
     },
 
-    // Wrapper for Polars errors (from the Polars library).
-    // #[from] handles conversion. Handles errors from Polars operations,
-    // including invalid lazy plans or errors during execution (like bad casts or regex syntax).
+    // Erros do Polars.
+    // `#[from]` faz a conversão; cobre os erros das operações,
+    // como planos lazy inválidos, casts e expressões regulares incorretas.
     #[error("Polars error: {0}")]
     Polars(#[from] PolarsError),
 
-    /// Error propagated from the image processing library.
+    /// Erro propagado pela biblioteca de processamento de imagens.
     #[error("System error: {0}")]
     System(#[from] sysinfo::Error),
 
@@ -101,7 +94,7 @@ pub enum JoinError {
     #[error("Excel error: {0}")]
     Xlsx(#[from] rust_xlsxwriter::XlsxError),
 
-    /// Error returned when the input slice does not contain the expected number of DataFrames.
+    /// O slice de entrada não contém o número esperado de DataFrames.
     #[error("Invalid DataFrame count: expected {expected}, found {found}")]
     InvalidDataFrameCount { expected: usize, found: usize },
 
@@ -123,17 +116,17 @@ pub enum JoinError {
     #[error("CPF inválido: {0}")]
     InvalidCpf(String),
 
-    // A catch-all for other, less specific errors not covered by specific variants.
-    // Uses a String to describe the error. Consider using this sparingly.
+    // Erros não cobertos pelas variantes específicas,
+    // descritos por uma String; usar com parcimônia.
     #[error("Other error: {0}")]
     Other(String),
 }
 
-// Implementation of the From trait to convert a String into a JoinError.
-// This allows us to easily convert generic error strings into our custom error type.
+// Converte uma String em JoinError,
+// para aproveitar mensagens de erro genéricas.
 impl From<String> for JoinError {
     fn from(err: String) -> JoinError {
-        // Prefer using specific error variants when possible, fallback to Other.
+        // Preferir as variantes específicas; `Other` é o último recurso.
         JoinError::Other(err)
     }
 }
