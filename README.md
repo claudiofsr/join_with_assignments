@@ -25,24 +25,24 @@ join-with-assignments -X                                              # exemplos
 
 ### Argumentos
 
-| Opção | Significado | Padrão |
-|---|---|---|
-| `-1`, `--file1` | CSV da EFD Contribuições | obrigatório |
-| `-2`, `--file2` | CSV dos documentos fiscais | obrigatório |
-| `-a`, `--delimiter-input-1` | delimitador da EFD (`DELIMITER_INPUT_1`) | `\|` |
-| `-b`, `--delimiter-input-2` | delimitador dos documentos (`DELIMITER_INPUT_2`) | `;` |
-| `-d`, `--delimiter-output` | delimitador dos CSV gerados (`DELIMITER_OUTPUT`) | `;` |
-| `-s`, `--date-start` | Período de Apuração inicial (`aaaamm`) | o menor da EFD |
-| `-f`, `--date-final` | Período de Apuração final (`aaaamm`) | o maior da EFD |
-| `-e`, `--excluir-saidas` | oculta as saídas (CST 01 a 49) na aba de itens | não |
-| `-o`, `--operacoes-de-creditos` | exibe só as entradas com crédito (CST 50 a 66); prevalece sobre `-e` | não |
-| `-k`, `--keep-null-columns` | mantém as colunas inteiramente vazias | não |
-| `-c`, `--print-csv` | gera CSV | não |
-| `-x`, `--no-xlsx` | não gera a planilha Excel | não |
-| `-p`, `--print-parquet` | gera Parquet | não |
-| `-m`, `--memory-mode` | `constant`, `low` ou `memory` | `low` |
-| `-q`, `--quiet` | não exibe a configuração em uso | não |
-| `-X`, `--exemplos` | exibe exemplos e encerra | |
+| Opção                           | Significado                                                          | Padrão         |
+| ------------------------------- | -------------------------------------------------------------------- | -------------- |
+| `-1`, `--file1`                 | CSV da EFD Contribuições                                             | obrigatório    |
+| `-2`, `--file2`                 | CSV dos documentos fiscais                                           | obrigatório    |
+| `-a`, `--delimiter-input-1`     | delimitador da EFD (`DELIMITER_INPUT_1`)                             | `\|`           |
+| `-b`, `--delimiter-input-2`     | delimitador dos documentos (`DELIMITER_INPUT_2`)                     | `;`            |
+| `-d`, `--delimiter-output`      | delimitador dos CSV gerados (`DELIMITER_OUTPUT`)                     | `;`            |
+| `-s`, `--date-start`            | Período de Apuração inicial (`aaaamm`)                               | o menor da EFD |
+| `-f`, `--date-final`            | Período de Apuração final (`aaaamm`)                                 | o maior da EFD |
+| `-e`, `--excluir-saidas`        | oculta as saídas (CST 01 a 49) na aba de itens                       | não            |
+| `-o`, `--operacoes-de-creditos` | exibe só as entradas com crédito (CST 50 a 66); prevalece sobre `-e` | não            |
+| `-k`, `--keep-null-columns`     | mantém as colunas inteiramente vazias                                | não            |
+| `-c`, `--print-csv`             | gera CSV                                                             | não            |
+| `-x`, `--no-xlsx`               | não gera a planilha Excel                                            | não            |
+| `-p`, `--print-parquet`         | gera Parquet                                                         | não            |
+| `-m`, `--memory-mode`           | `constant`, `low` ou `memory`                                        | `low`          |
+| `-q`, `--quiet`                 | não exibe a configuração em uso                                      | não            |
+| `-X`, `--exemplos`              | exibe exemplos e encerra                                             |                |
 
 As opções sem valor são ativadas apenas pela presença (`-c`); `-c true` não é aceito.
 
@@ -59,36 +59,36 @@ Os textos vazios, `<N/D>` e `*DIVERSOS*` são tratados como nulos.
 
 Os arquivos são gravados no diretório atual, substituindo os de mesmo nome:
 
-| Arquivo | Conteúdo |
-|---|---|
-| `EFD Contribuicoes x Documentos Fiscais.xlsx` | abas Itens de Docs Fiscais, EFD (original) e EFD (após auditoria) |
-| `df_itens_de_docs_fiscais_result.{csv,parquet}` | itens pareados e glosas |
-| `df_consolidacao_natureza_da_bcalc.{csv,parquet}` | apuração conforme declarada |
-| `df_consolidacao_natureza_da_bcalc_result.{csv,parquet}` | apuração após auditoria |
-| `dataframe_situacao06a.txt`, `dataframe_situacao06b.txt` | documentos usados em mais de um período |
+| Arquivo                                                  | Conteúdo                                                          |
+| -------------------------------------------------------- | ----------------------------------------------------------------- |
+| `EFD Contribuicoes x Documentos Fiscais.xlsx`            | abas Itens de Docs Fiscais, EFD (original) e EFD (após auditoria) |
+| `df_itens_de_docs_fiscais_result.{csv,parquet}`          | itens pareados e glosas                                           |
+| `df_consolidacao_natureza_da_bcalc.{csv,parquet}`        | apuração conforme declarada                                       |
+| `df_consolidacao_natureza_da_bcalc_result.{csv,parquet}` | apuração após auditoria                                           |
+| `dataframe_situacao06a.txt`, `dataframe_situacao06b.txt` | documentos usados em mais de um período                           |
 
 ## Situações de glosa
 
-| Nº | Situação |
-|---|---|
-| 01 | Documento fiscal cancelado |
-| 02 | Crédito extemporâneo (documento fora do período) |
-| 03 | Aquisição com alíquota zero, comprovada por NCM (e descrição) no documento pareado |
-| 04 | Frete pago pelo fornecedor somado à base |
-| 05 | ICMS, ICMS-ST e IPI na base (implementada, **desativada** em `glosar_bc`) |
-| 06 | Mesmo documento usado em mais de um Período de Apuração |
-| 07 | Revenda de bens de tributação monofásica |
-| 08 | Frete entre estabelecimentos lançado como frete sobre vendas |
-| 09 | Propaganda, publicidade e marketing |
-| 10 | Anulação, amostras, brindes e retorno de vasilhame |
-| 11 | Gastos para viabilizar a mão de obra |
-| 12 | Documento fiscal inexistente (a lista no código traz apenas chaves fictícias) |
-| 13 | Participante é o próprio contribuinte |
-| 14 | Revenda de bens sujeitos à substituição tributária |
-| 15 | Transferência entre estabelecimentos |
-| 16 | Entrada sem aquisição onerosa (CFOP) |
-| 17 | Aquisição de pessoa física |
-| 18 | Revenda reclassificada para CST 50 ou 54 (a base não muda) |
+| Nº  | Situação                                                                           |
+| --- | ---------------------------------------------------------------------------------- |
+| 01  | Documento fiscal cancelado                                                         |
+| 02  | Crédito extemporâneo (documento fora do período)                                   |
+| 03  | Aquisição com alíquota zero, comprovada por NCM (e descrição) no documento pareado |
+| 04  | Frete pago pelo fornecedor somado à base                                           |
+| 05  | ICMS, ICMS-ST e IPI na base (implementada, **desativada** em `glosar_bc`)          |
+| 06  | Mesmo documento usado em mais de um Período de Apuração                            |
+| 07  | Revenda de bens de tributação monofásica                                           |
+| 08  | Frete entre estabelecimentos lançado como frete sobre vendas                       |
+| 09  | Propaganda, publicidade e marketing                                                |
+| 10  | Anulação, amostras, brindes e retorno de vasilhame                                 |
+| 11  | Gastos para viabilizar a mão de obra                                               |
+| 12  | Documento fiscal inexistente (a lista no código traz apenas chaves fictícias)      |
+| 13  | Participante é o próprio contribuinte                                              |
+| 14  | Revenda de bens sujeitos à substituição tributária                                 |
+| 15  | Transferência entre estabelecimentos                                               |
+| 16  | Entrada sem aquisição onerosa (CFOP)                                               |
+| 17  | Aquisição de pessoa física                                                         |
+| 18  | Revenda reclassificada para CST 50 ou 54 (a base não muda)                         |
 
 A Situação 07 das bebidas frias só é aplicada a contribuinte varejista
 (constante `CONTRIBUINTE_E_VAREJISTA_DE_BEBIDAS_FRIAS`).
@@ -97,15 +97,16 @@ A Situação 07 das bebidas frias só é aplicada a contribuinte varejista
 
 Para uma mesma chave de nota fiscal, a EFD e o XML podem ter quantidades diferentes de
 itens, ordens trocadas ou itens agrupados. O programa liga cada linha da EFD ao item
-correspondente do documento em **5 passos automáticos** (sem intervenção manual e com
-segurança jurídica contra glosas contestáveis):
+correspondente do documento fiscal em **5 passos**:
 
 ### Passo 1 — Agrupamento pela chave do documento
+
 `src/pareamento/polars_assignments.rs` normaliza chaves (incluindo CNPJ alfanumérico) e NCMs,
-agrupa os itens de cada lado pela `chave` e faz o *inner join* das chaves comuns. Os documentos
+agrupa os itens de cada lado pela `chave` e faz o _inner join_ das chaves comuns. Os documentos
 são independentes e processados em paralelo com Rayon em `src/pareamento/correlacao.rs`.
 
 ### Passo 2 — Conciliação de itens aglutinados ou repartidos (mesmo NCM)
+
 Antes da otimização item a item, `src/pareamento/conciliacao.rs` verifica se, dentro da
 **mesma chave e do mesmo NCM**, a soma de todos os itens da EFD bate ao centavo com a soma
 de todos os itens do documento fiscal (quando os valores individuais não batem 1-a-1).
@@ -124,7 +125,9 @@ Somas parciais nunca são procuradas para evitar coincidências acidentais.
   a Situação 03 **não glosa** e não gera pendência manual.
 
 ### Passo 3 — Pré-fixação exata (`O(n)` para itens idênticos e `O(n log n)` para valores únicos)
+
 Nos itens restantes, antes de montar a matriz do algoritmo húngaro:
+
 - **Itens idênticos repetidos `(valor, NCM, descrição)`:** blocos com o mesmo valor em
   centavos, mesmo NCM e mesma descrição (desde que compartilhem o mesmo enquadramento fiscal
   na NF-e e não tenham colisão de prefixo com outros itens de mesmo valor) são casados em
@@ -134,6 +137,7 @@ Nos itens restantes, antes de montar a matriz do algoritmo húngaro:
   estritamente subaditivo, esse par pertence obrigatoriamente ao ótimo global.
 
 ### Passo 4 — Algoritmo Húngaro (Kuhn-Munkres) em centavos inteiros
+
 Os itens residuais vão para `src/pareamento/munkres.rs`, que opera em **centavos inteiros
 (`i128`)** (sem erros de ponto flutuante `f64`) e obedece à seguinte ordem estrita de decisão:
 
@@ -152,13 +156,15 @@ Os itens residuais vão para `src/pareamento/munkres.rs`, que opera em **centavo
 > muitos ERPs renumeram sequencialmente os itens ao gerar a EFD, o que fragilizaria a
 > prova material perante a DRJ e o CARF.
 
-*Exemplo didático da hierarquia:* se a EFD tem R$ 10,00 (`NCM 1111`) e a NF-e tem
+_Exemplo didático da hierarquia:_ se a EFD tem R$ 10,00 (`NCM 1111`) e a NF-e tem
 R$ 10,00 (`NCM 2222`) e R$ 10,01 (`NCM 1111`), o programa casa `10,00 ↔ 10,00`, pois a
 diferença de R$ 0,01 sempre prevalece sobre o NCM. Se ambos custam R$ 10,00, vale o NCM;
 se também o NCM empatar, vale a descrição do produto.
 
 ### Passo 5 — Sobrevivência exclusiva de pareamentos seguros (zero análise manual)
+
 Ao final da conciliação e do Munkres, `correlacao.rs` testa a unicidade global de cada par:
+
 - Em **grupos mistos** ou **empates globais** com item alternativo de **enquadramento fiscal
   distinto** (livre ou trocável sem aumentar o custo ótimo), **o vínculo com a NF-e não é
   emitido (`nfe = None`)**.
@@ -171,6 +177,7 @@ Para ver o algoritmo em ação com tabelas alinhadas, indentadas e coloridas:
 cargo test -- --show-output --test-threads=1 munkres_assignments_example
 cargo test -- --show-output --test-threads=1 originais
 ```
+
 ## Rateio dos Créditos: base líquida, legislação e testes
 
 **A regra em uma frase:** o crédito nasce apenas da parcela do custo vinculada à receita não cumulativa; a parcela vinculada à receita cumulativa é excluída, e o valor declarado permanece visível em "Crédito vinculado à Receita Bruta Total".
@@ -178,6 +185,7 @@ cargo test -- --show-output --test-threads=1 originais
 **Base legal:** art. 3º, §§ 7º e 8º, das Leis nº 10.637/2002 e nº 10.833/2003 (rateio proporcional pela receita bruta quando o custo serve aos dois regimes); art. 3º, § 2º, II, e § 3º (vedações de crédito); IN RFB nº 2.121/2022; e art. 49 da IN RFB nº 2.055/2021 (saldo: desconto × ressarcimento).
 
 **As 4 etapas da consolidação (abas EFD original e após auditoria):**
+
 1. A soma dos itens da aba "Itens de Docs Fiscais" é copiada para "Crédito vinculado à Receita Bruta Total" (valor declarado, intacto).
 2. O Total é dividido em "Não Cumulativa" (NC) e "Cumulativa (Valores Excluídos)" pela proporção das receitas do período: fator = RBNC / RBTotal.
 3. A parcela NC passa a ser o "Valor da Base de Cálculo das Contribuições" nas linhas de crédito e de soma (base líquida). Os itens da aba de Docs Fiscais mantêm o valor declarado na EFD.
@@ -186,11 +194,13 @@ cargo test -- --show-output --test-threads=1 originais
 Legenda dos CSTs: 50/60 exclusivamente Tributada; 51/61 Não Tributada; 52/62 Exportação; 53/63 Tributada + Não Tributada; 54/64 Tributada + Exportação; 55/65 Não Tributada + Exportação; 56/66 as três.
 
 Identidades verificadas pelos testes (havendo receita no período):
+
 - Total = NC + Cumulativa (excluída)
 - NC = Tributada + Não Tributada + Exportação
 - Crédito apurado = alíquota × base líquida
 
 **Exemplo comum — CST 53, fator 90%** (receitas fictícias: Tributada 40.000; Não Tributada 30.000; Exportação 20.000; Cumulativa 10.000; Total 100.000). Aquisição de 100.000:
+
 - Total (declarado): 100.000,00
 - Cumulativa (excluída): 100.000 × 10.000/100.000 = 10.000,00
 - Base líquida (NC): 100.000 × 90.000/100.000 = 90.000,00
@@ -201,6 +211,7 @@ Identidades verificadas pelos testes (havendo receita no período):
 No CST 50 (exclusivamente tributada) os 100.000 permanecem integrais na base e em Tributada; nada é excluído.
 
 **Exemplos extremos (guardados por testes):**
+
 - Receita total nula ou zerada: não há como ratear; o valor declarado é preservado (guard de divisão por zero).
 - RBNC = 0 (período 100% cumulativo): o crédito rateado (CST 53–56 e 63–66) é integralmente excluído (NC = 0; Cumulativa = base); a apropriação direta (CST 50–52 e 60–62) ignora o fator e é preservada.
 - Subgrupo zerado com RBNC positiva (CST 53 sem receita Tributada/Não Tributada): a etapa 3 permanece válida (base = NC), mas a destinação do subgrupo converge a zero — inconsistência entre o CST declarado e as receitas do período, aguardando decisão (não inventamos receita).
