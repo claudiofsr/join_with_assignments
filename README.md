@@ -168,14 +168,13 @@ Ao final da conciliação e do Munkres, `correlacao.rs` testa a unicidade global
 - Em **grupos mistos** ou **empates globais** com item alternativo de **enquadramento fiscal
   distinto** (livre ou trocável sem aumentar o custo ótimo), **o vínculo com a NF-e não é
   emitido (`nfe = None`)**.
-- Apenas pareamentos seguros e inequívocos sobrevivem para as análises fiscais, garantindo
-  glosas totalmente automáticas e altamente resistentes a impugnações em DRJ e CARF.
+- Apenas pareamentos seguros e inequívocos sobrevivem para as análises fiscais.
 
 Para ver o algoritmo em ação com tabelas alinhadas, indentadas e coloridas:
 
 ```bash
-cargo test -- --show-output --test-threads=1 munkres_assignments_example
-cargo test -- --show-output --test-threads=1 originais
+cargo test -- --show-output  munkres_assignments_example
+cargo test -- --show-output  originais
 ```
 
 ## Rateio dos Créditos: base líquida, legislação e testes
