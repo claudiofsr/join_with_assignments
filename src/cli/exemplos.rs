@@ -27,12 +27,14 @@ pub(crate) const EXEMPLOS: &str = r#"EXEMPLOS DE USO (nomes e dados fictícios)
    # máquina com memória sobrando, geração paralela:
    join-with-assignments -1 efd.csv -2 docs.csv -m memory
    # somente CSV, sem planilha:
-   join-with-assignments -1 efd.csv -2 docs.csv -c -x
+   join-with-assignments -1 efd.csv -2 docs.csv -cx
 
-6) Gerar os documentos fiscais a partir dos XMLs (programa read-xml)
+6) Gerar arquivos de EFD e documentos fiscais a partir dos XMLs (programa read-xml)
+   efd-contribuicoes -pnr 1 3
    read-xml -catrb --collapse-spaces
+   cruzamento-fiscal -e "novo/Info do Contribuinte EFD Contribuicoes.csv"
    join-with-assignments -1 'Info do Contribuinte EFD Contribuicoes.csv' \
-                         -2 'Info da Receita sobre o Contribuinte.csv' -c -p
+                         -2 'Info da Receita sobre o Contribuinte.csv' -cpo
 
 7) Sigilo: um diretório por contribuinte
    Os arquivos são gravados no diretório atual e substituem os de mesmo nome.
