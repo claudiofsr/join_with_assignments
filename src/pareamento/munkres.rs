@@ -1,33 +1,147 @@
+use std::collections::HashMap;
+
 use pathfinding::prelude::{Matrix, MatrixFormatError, kuhn_munkres_min};
+use serde::{Deserialize, Serialize};
 
 use crate::{JoinError, JoinResult};
 
-/// Maior peso admitido (em centésimos) para um par de valores.
-const PESO_MAXIMO: f64 = 1e17;
+/// Limite máximo aceito por item em centavos (`R$ 1000 trilhões` ou 1 quatrilhão).
+const MAX_CENTAVOS: f64 = 1e17;
+
+/// Critérios de desempate entre itens de mesmo valor, em ordem estrita de prioridade:
+/// `NCM > Descrição` (`Nº do Item` não é usado por sofrer renumeração em ERPs).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Desempate {
+    pub mesmo_ncm: bool,
+    pub mesma_descricao: bool,
+}
+
+impl Desempate {
+    /// Penalidade lexicográfica na base `base` (`> linhas`): menor é melhor.
+    ///
+    /// Como `base` supera o número de pares, a descrição nunca compensa a perda
+    /// de NCM nem qualquer diferença de valor.
+    #[inline]
+    pub(crate) fn penalidade(self, base: i128) -> i128 {
+        let p_ncm = i128::from(!self.mesmo_ncm);
+        let p_desc = i128::from(!self.mesma_descricao);
+        p_ncm * base + p_desc
+    }
+}
+
+/// Escala lexicográfica única para a matriz de pesos do algoritmo húngaro.
+///
+/// Ordem de prioridade estrita:
+/// 1. `custo_valor` (casamento exato ao centavo -> soma mínima das diferenças em centavos);
+/// 2. `Desempate` (`NCM > Descrição`);
+/// 3. `isqrt(delta_c)` (desempate côncavo determinístico para intervalos disjuntos).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct EscalaMunkres {
+    pub folga_c: i128,
+    pub base_desempate: i128,
+    pub escala_desempate: i128,
+    pub base_concavo: i128,
+}
+
+impl EscalaMunkres {
+    pub(crate) fn new(linhas: usize, folga_c: i128) -> Self {
+        let base_desempate = linhas as i128 + 1;
+        let escala_desempate = base_desempate * base_desempate;
+        let max_isqrt = isqrt_i128(folga_c.saturating_mul(2).max(1));
+        let base_concavo = linhas as i128 * (max_isqrt + 1) + 1;
+        Self {
+            folga_c,
+            base_desempate,
+            escala_desempate,
+            base_concavo,
+        }
+    }
+
+    /// Peso composto de parear `a_c` com `b_c` (ambos em centavos) sob `desempate`.
+    #[inline]
+    pub(crate) fn peso_total(self, a_c: i128, b_c: i128, desempate: Desempate) -> i128 {
+        let d = (a_c - b_c).abs();
+        let custo_valor = custo_valor_centavos(d, self.folga_c);
+        let pen = desempate.penalidade(self.base_desempate);
+        (custo_valor * self.escala_desempate + pen) * self.base_concavo + isqrt_i128(d)
+    }
+}
+
+/// Converte reais para centavos inteiros exatos, rejeitando valores não finitos ou extremos.
+#[inline]
+pub(super) fn para_centavos(valor: f64) -> JoinResult<i128> {
+    let centavos = (valor * 100.0).round();
+    if centavos.is_finite() && centavos.abs() <= MAX_CENTAVOS {
+        Ok(centavos as i128)
+    } else {
+        Err(JoinError::I64OutOfBounds { value: centavos })
+    }
+}
+
+/// Raiz quadrada inteira (floor) para `n >= 0`.
+#[inline]
+fn isqrt_i128(n: i128) -> i128 {
+    if n <= 0 {
+        return 0;
+    }
+    let mut x = n;
+    let mut y = (x + 1) >> 1;
+    while y < x {
+        x = y;
+        y = (x + n / x) >> 1;
+    }
+    x
+}
+
+/// Custo de valor em centavos inteiros exatos (livre de ruído `f64`).
+///
+/// - `d == 0`: `0` (casamento exato ao centavo);
+/// - `d > 0`: `M + d`, com `M = max(folga_c, 1)`.
+///
+/// Maximiza o número de casamentos exatos e, entre os demais itens, minimiza
+/// rigorosamente a soma absoluta das diferenças sem distorções de limiar.
+/// Estritamente subaditiva (`f(a + b) < f(a) + f(b)` para todo `a, b > 0`),
+/// garantindo a exatidão matemática da pré-fixação.
+#[inline]
+pub(super) fn custo_valor_centavos(d: i128, folga_c: i128) -> i128 {
+    if d == 0 { 0 } else { folga_c.max(1) + d }
+}
+
+/// Peso, em unidade inteira, para exibição didática do custo entre dois valores em reais.
+#[cfg(test)]
+pub(super) fn peso(a: f64, b: f64, folga: f64) -> JoinResult<i64> {
+    let a_c = para_centavos(a)?;
+    let b_c = para_centavos(b)?;
+    let folga_c = para_centavos(folga)?;
+    let custo = custo_valor_centavos((a_c - b_c).abs(), folga_c);
+    i64::try_from(custo).map_err(|_| JoinError::I64OutOfBounds {
+        value: custo as f64,
+    })
+}
 
 /**
 Pareia os valores de duas listas pelo algoritmo de Kuhn-Munkres (Húngaro),
 que resolve de forma ótima o problema de atribuição de custo mínimo.
 
-`mesmo_ncm(i, j)` informa se o item `i` da EFD e o item `j` do Documento Fiscal têm o
-mesmo NCM. É apenas critério de desempate: entre os pareamentos de menor custo de
-valores, escolhe o que reúne mais pares de mesmo NCM.
+1. Pares com valor idêntico ao centavo e multiplicidade única nos dois lados são
+   pré-fixados em `O((m + n) log(m + n))` — garantidos no ótimo global pela
+   subaditividade estrita do custo.
+2. Os itens residuais são pareados por Kuhn-Munkres (`custo_valor > NCM > Descrição > isqrt`).
 
 Devolve os pares `(índice em efd, índice em nfe)`, ordenados pelo índice da EFD.
 São `min(efd.len(), nfe.len())` pares: os itens excedentes da lista maior ficam sem par.
 
-A biblioteca [PathFinding](https://docs.rs/pathfinding) exige que o número de linhas
-da matriz não supere o de colunas. Por isso, a lista menor ocupa as linhas.
-Com `m <= n` itens, o custo é `O(m² n)`.
-
 ```rust
-# use join_with_assignments::{munkres_assignments, JoinResult};
+# use join_with_assignments::{Desempate, JoinResult, munkres_assignments};
 # fn main() -> JoinResult<()> {
 let (ncm_efd, ncm_nfe) = (["2222"], ["1111", "2222"]);
-let mesmo_ncm = |i: usize, j: usize| ncm_efd[i] == ncm_nfe[j];
+let criterio = |i: usize, j: usize| Desempate {
+    mesmo_ncm: ncm_efd[i] == ncm_nfe[j],
+    ..Default::default()
+};
 
 // Os dois itens do documento têm o mesmo valor: vale o de mesmo NCM.
-let pares = munkres_assignments(&[10.0], &[10.0, 10.0], mesmo_ncm)?;
+let pares = munkres_assignments(&[10.0], &[10.0, 10.0], criterio)?;
 assert_eq!(pares, vec![(0, 1)]);
 # Ok(())
 # }
@@ -36,30 +150,90 @@ assert_eq!(pares, vec![(0, 1)]);
 pub fn munkres_assignments(
     efd: &[f64],
     nfe: &[f64],
-    mesmo_ncm: impl Fn(usize, usize) -> bool,
+    criterio: impl Fn(usize, usize) -> Desempate,
 ) -> JoinResult<Vec<(usize, usize)>> {
     if efd.is_empty() || nfe.is_empty() {
         return Ok(Vec::new());
     }
 
-    let pesos = matriz_de_pesos(efd, nfe, mesmo_ncm)?;
-    let (_custo_total, atribuicoes) = kuhn_munkres_min(&pesos);
+    let efd_c: Vec<i128> = efd
+        .iter()
+        .copied()
+        .map(para_centavos)
+        .collect::<JoinResult<_>>()?;
+    let nfe_c: Vec<i128> = nfe
+        .iter()
+        .copied()
+        .map(para_centavos)
+        .collect::<JoinResult<_>>()?;
+    let folga_c = efd_c
+        .iter()
+        .chain(nfe_c.iter())
+        .fold(0i128, |maior, &v| maior.max(v.abs()));
 
-    let mut pares: Vec<(usize, usize)> = atribuicoes
-        .into_iter()
-        .enumerate()
-        .map(|(linha, coluna)| posicao(efd, nfe, linha, coluna))
-        .collect();
+    // Pré-fixação exata: valor idêntico com ocorrência única em ambos os lados.
+    let (mut pares, resto_efd, resto_nfe) = pre_fixar_pares_exatos(&efd_c, &nfe_c);
+
+    if !resto_efd.is_empty() && !resto_nfe.is_empty() {
+        let efd_res: Vec<i128> = resto_efd.iter().map(|&i| efd_c[i]).collect();
+        let nfe_res: Vec<i128> = resto_nfe.iter().map(|&j| nfe_c[j]).collect();
+
+        let (pesos, _) = montar_matriz_de_pesos(&efd_res, &nfe_res, folga_c, |a, b| {
+            criterio(resto_efd[a], resto_nfe[b])
+        })?;
+        let (_custo_total, atribuicoes) = kuhn_munkres_min(&pesos);
+
+        for (linha, coluna) in atribuicoes.into_iter().enumerate() {
+            let (a, b) = posicao(&efd_res, &nfe_res, linha, coluna);
+            pares.push((resto_efd[a], resto_nfe[b]));
+        }
+    }
 
     pares.sort_unstable();
 
     Ok(pares)
 }
 
+/// Extrai pares cujo valor em centavos aparece uma única vez na EFD e uma única vez na NF-e.
+fn pre_fixar_pares_exatos(
+    efd_c: &[i128],
+    nfe_c: &[i128],
+) -> (Vec<(usize, usize)>, Vec<usize>, Vec<usize>) {
+    let mut mapa_efd: HashMap<i128, Option<usize>> = HashMap::with_capacity(efd_c.len());
+    for (i, &v) in efd_c.iter().enumerate() {
+        mapa_efd
+            .entry(v)
+            .and_modify(|e| *e = None)
+            .or_insert(Some(i));
+    }
+
+    let mut mapa_nfe: HashMap<i128, Option<usize>> = HashMap::with_capacity(nfe_c.len());
+    for (j, &v) in nfe_c.iter().enumerate() {
+        mapa_nfe
+            .entry(v)
+            .and_modify(|e| *e = None)
+            .or_insert(Some(j));
+    }
+
+    let mut fixo_efd = vec![false; efd_c.len()];
+    let mut fixo_nfe = vec![false; nfe_c.len()];
+    let mut pares = Vec::new();
+
+    for (i, &v) in efd_c.iter().enumerate() {
+        if let (Some(Some(_)), Some(Some(j))) = (mapa_efd.get(&v), mapa_nfe.get(&v)) {
+            fixo_efd[i] = true;
+            fixo_nfe[*j] = true;
+            pares.push((i, *j));
+        }
+    }
+
+    let resto_efd: Vec<usize> = (0..efd_c.len()).filter(|&i| !fixo_efd[i]).collect();
+    let resto_nfe: Vec<usize> = (0..nfe_c.len()).filter(|&j| !fixo_nfe[j]).collect();
+    (pares, resto_efd, resto_nfe)
+}
+
 /// Converte entre a posição `(linha, coluna)` da matriz e `(índice em efd, índice em nfe)`.
-///
-/// Os índices são trocados quando a EFD tem mais itens (e, portanto, ocupa as colunas).
-fn posicao(efd: &[f64], nfe: &[f64], a: usize, b: usize) -> (usize, usize) {
+fn posicao<T>(efd: &[T], nfe: &[T], a: usize, b: usize) -> (usize, usize) {
     if efd.len() > nfe.len() {
         (b, a)
     } else {
@@ -67,66 +241,60 @@ fn posicao(efd: &[f64], nfe: &[f64], a: usize, b: usize) -> (usize, usize) {
     }
 }
 
-/// Monta a matriz de pesos, com a lista menor nas linhas.
-///
-/// Cada peso é `custo dos valores x escala + (0 se mesmo NCM, senão 1)`.
-/// Como a escala supera a soma máxima dos desempates, o NCM nunca compensa
-/// diferença alguma de valores.
-fn matriz_de_pesos(
-    efd: &[f64],
-    nfe: &[f64],
-    mesmo_ncm: impl Fn(usize, usize) -> bool,
-) -> JoinResult<Matrix<i128>> {
-    let linhas = efd.len().min(nfe.len());
-    let colunas = efd.len().max(nfe.len());
-    let escala = linhas as i128 + 1;
-
-    // Folga igual ao maior valor absoluto das duas listas.
-    let folga = efd
-        .iter()
-        .chain(nfe)
-        .fold(0.0, |maior: f64, valor| maior.max(valor.abs()));
+/// Monta a matriz de pesos em centavos inteiros com a lista menor nas linhas.
+fn montar_matriz_de_pesos(
+    efd_c: &[i128],
+    nfe_c: &[i128],
+    folga_c: i128,
+    criterio: impl Fn(usize, usize) -> Desempate,
+) -> JoinResult<(Matrix<i128>, EscalaMunkres)> {
+    let linhas = efd_c.len().min(nfe_c.len());
+    let colunas = efd_c.len().max(nfe_c.len());
+    let escala = EscalaMunkres::new(linhas, folga_c);
 
     let mut pesos: Vec<i128> = Vec::with_capacity(linhas * colunas);
 
     for linha in 0..linhas {
         for coluna in 0..colunas {
-            let (i, j) = posicao(efd, nfe, linha, coluna);
-            let custo = i128::from(peso(efd[i], nfe[j], folga)?);
-            pesos.push(custo * escala + i128::from(!mesmo_ncm(i, j)));
+            let (i, j) = posicao(efd_c, nfe_c, linha, coluna);
+            pesos.push(escala.peso_total(efd_c[i], nfe_c[j], criterio(i, j)));
         }
     }
 
-    Matrix::from_vec(linhas, colunas, pesos).map_err(|source: MatrixFormatError| {
-        JoinError::MatrixCreationError {
-            source,
-            slice_a_len: linhas,
-            slice_b_len: colunas,
-        }
-    })
+    let matriz =
+        Matrix::from_vec(linhas, colunas, pesos).map_err(|source: MatrixFormatError| {
+            JoinError::MatrixCreationError {
+                source,
+                slice_a_len: efd_c.len(),
+                slice_b_len: nfe_c.len(),
+            }
+        })?;
+    Ok((matriz, escala))
 }
 
-/// Peso, em centésimos, de parear os valores `a` e `b`.
-///
-/// Diferenças menores que 1,00 crescem proporcionalmente até a folga;
-/// as demais recebem a folga por inteiro.
-fn peso(a: f64, b: f64, folga: f64) -> JoinResult<i64> {
-    let delta = (a - b).abs();
-
-    let custo = if delta < 1.0 {
-        delta * (1.0 + folga)
-    } else {
-        delta + folga
-    };
-
-    let centesimos = (custo * 100.0).round();
-
-    // `as` converteria NaN em 0 (par "perfeito"): valores não finitos são erro.
-    if centesimos.is_finite() && centesimos <= PESO_MAXIMO {
-        Ok(centesimos as i64)
-    } else {
-        Err(JoinError::I64OutOfBounds { value: centesimos })
-    }
+/// Versão utilizada pelos testes de propriedade para validar otimalidade da matriz completa.
+#[cfg(test)]
+fn matriz_de_pesos(
+    efd: &[f64],
+    nfe: &[f64],
+    criterio: impl Fn(usize, usize) -> Desempate,
+) -> JoinResult<Matrix<i128>> {
+    let efd_c: Vec<i128> = efd
+        .iter()
+        .copied()
+        .map(para_centavos)
+        .collect::<JoinResult<_>>()?;
+    let nfe_c: Vec<i128> = nfe
+        .iter()
+        .copied()
+        .map(para_centavos)
+        .collect::<JoinResult<_>>()?;
+    let folga_c = efd_c
+        .iter()
+        .chain(nfe_c.iter())
+        .fold(0i128, |maior, &v| maior.max(v.abs()));
+    let (matriz, _) = montar_matriz_de_pesos(&efd_c, &nfe_c, folga_c, criterio)?;
+    Ok(matriz)
 }
 
 /// Execute os testes com:

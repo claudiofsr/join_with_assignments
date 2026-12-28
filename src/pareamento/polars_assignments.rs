@@ -1,6 +1,9 @@
 use polars::prelude::*;
 
-use super::{VALORES_EFD, VALORES_NFE, correlacionar_linhas};
+use super::{
+    GRUPO_BASE_ZERO, GRUPO_ZERO_LC224, NOTA_DO_PAREAMENTO, VALORES_EFD, VALORES_NFE,
+    correlacionar_linhas,
+};
 use crate::{
     Arguments, DataFrameExtension, EXPLODE_OPTIONS, JoinResult, LazyFrameExtension,
     Side::{self, Left, Middle, Right},
@@ -37,11 +40,22 @@ pub fn get_dataframe_after_assignments(args: &Arguments) -> JoinResult<DataFrame
     let lazyframe_c: LazyFrame =
         join_with_interline_correlations(lazyframe_a, lazyframe_b, df_correlation)?;
 
-    let df_final: DataFrame = check_correlation_between_dataframes(lazyframe_c)?;
+    let df_verificado: DataFrame = check_correlation_between_dataframes(lazyframe_c)?;
+    let df_final: DataFrame = anexar_nota_do_pareamento(df_verificado)?;
 
     println!("df_final: {df_final}\n");
 
-    Ok(df_final.sort_by_columns(None)?)
+    // Preserva colunas auxiliares de segurança até glosar_bc (analisar_situacao03).
+    let extras: Vec<Column> = [GRUPO_BASE_ZERO, GRUPO_ZERO_LC224]
+        .into_iter()
+        .filter_map(|nome| df_final.column(nome).ok().cloned())
+        .collect();
+    let mut df_ordenado = df_final.sort_by_columns(None)?;
+    for col_extra in extras {
+        df_ordenado.with_column(col_extra)?;
+    }
+
+    Ok(df_ordenado)
 }
 
 /// Formatar colunas a fim de realizar comparações e somas de valores.
@@ -62,14 +76,25 @@ fn formatar_lazyframe(lazyframe: LazyFrame, side: Side) -> JoinResult<LazyFrame>
     Ok(lazyframe.collect()?.lazy())
 }
 
+/// Seleciona `nome` se existir no schema; caso contrário cria literal nulo com `dtype`.
+fn coluna_ou_nula(schema: &Schema, nome: &str, dtype: DataType) -> Expr {
+    if schema.contains(nome) {
+        col(nome).cast(dtype)
+    } else {
+        lit(NULL).cast(dtype).alias(nome)
+    }
+}
+
 /// Análise de Chaves (NFe, CTe) ou da união de (CNPJ + Num Doc Fiscal)
 /// de arquivos da EFD escriturado pelo contribuinte.
 fn groupby_fazyframe_a(lazyframe: LazyFrame) -> PolarsResult<LazyFrame> {
+    let schema = lazyframe.clone().collect_schema()?;
     let periodo_de_apuracao: &str = coluna(Left, "pa");
     let chave = coluna(Left, "chave");
     let count_lines = coluna(Left, "count_lines");
     let valor_item = coluna(Left, "valor_item");
     let ncm = coluna(Left, "ncm");
+    let item_desc = coluna(Left, "item_desc");
     let period_count = "Nº de Períodos";
 
     let lf_groupby_chave_efd: LazyFrame = lazyframe
@@ -80,6 +105,7 @@ fn groupby_fazyframe_a(lazyframe: LazyFrame) -> PolarsResult<LazyFrame> {
             col(count_lines),
             col(valor_item),
             col(ncm),
+            coluna_ou_nula(&schema, item_desc, DataType::String),
         ])
         .filter(col(periodo_de_apuracao).is_not_null())
         .filter(col(chave).is_not_null())
@@ -92,6 +118,7 @@ fn groupby_fazyframe_a(lazyframe: LazyFrame) -> PolarsResult<LazyFrame> {
             col(count_lines),
             col(valor_item).alias(VALORES_EFD),
             col(ncm),
+            col(item_desc),
         ]);
 
     println!("Group information according to column '{periodo_de_apuracao}' and '{chave}'");
@@ -127,14 +154,19 @@ fn groupby_fazyframe_a(lazyframe: LazyFrame) -> PolarsResult<LazyFrame> {
 /// Análise de Chaves (NFe, CTe) de arquivos da RFB que podem ser consultados
 /// em `www.nfe.fazenda.gov.br` ou em `www.cte.fazenda.gov.br`.
 fn groupby_fazyframe_b(lazyframe: LazyFrame) -> PolarsResult<LazyFrame> {
+    let schema = lazyframe.clone().collect_schema()?;
     let chave = coluna(Right, "chave");
     let origem = coluna(Right, "origem");
     let count_lines = coluna(Right, "count_lines");
     let valor_item = coluna(Right, "valor_item");
-
     let ncm = coluna(Right, "ncm");
+    let descricao_mercadoria = coluna(Right, "descricao_mercadoria");
+    let aliq_pis = coluna(Right, "aliq_pis");
+    let aliq_cof = coluna(Right, "aliq_cof");
+    let regime_tributario = coluna(Right, "regime_tributario");
+    let cfop = coluna(Right, "cfop");
 
-    let pattern: Expr = lit(r"(?i)NFe"); // expressão regular
+    let pattern: Expr = lit(r"(?i)NFe");
     let is_nfe: Expr = col(origem).str().contains(pattern, false);
 
     let lf_groupby_chave_nfe: LazyFrame = lazyframe
@@ -144,6 +176,11 @@ fn groupby_fazyframe_b(lazyframe: LazyFrame) -> PolarsResult<LazyFrame> {
             col(count_lines),
             col(valor_item),
             col(ncm),
+            coluna_ou_nula(&schema, descricao_mercadoria, DataType::String),
+            coluna_ou_nula(&schema, aliq_pis, DataType::Float64),
+            coluna_ou_nula(&schema, aliq_cof, DataType::Float64),
+            coluna_ou_nula(&schema, regime_tributario, DataType::Int16),
+            coluna_ou_nula(&schema, cfop, DataType::Int64),
         ])
         .filter(col(chave).is_not_null())
         .filter(col(count_lines).is_not_null())
@@ -154,6 +191,12 @@ fn groupby_fazyframe_b(lazyframe: LazyFrame) -> PolarsResult<LazyFrame> {
             col(count_lines),
             col(valor_item).alias(VALORES_NFE),
             col(ncm),
+            col(descricao_mercadoria),
+            col(aliq_pis),
+            col(aliq_cof),
+            col(origem),
+            col(regime_tributario),
+            col(cfop),
         ]);
 
     println!("Group information according to column '{chave}'");
@@ -199,17 +242,13 @@ fn join_with_interline_correlations(
     let count_lines_a: &str = coluna(Left, "count_lines");
     let count_lines_b: &str = coluna(Right, "count_lines");
 
-    // Com JoinType::Left, a coluna do lado esquerdo (chave_a de df_correlation) é mantida,
-    // e a coluna correspondente do lado direito (chave_b de lf_b) é descartada.
-
     // Primeiro join: correlações com lf_b.
     let lf_b_with_correlation: LazyFrame = df_correlation
         .lazy()
         .join(
-            // Duplica colunas antes do join().
             lf_b.with_column(col(chave_b).alias(chave_a)),
-            [col(chave_a), col(count_lines_b)], // chave(s) do lado esquerdo (df_correlation)
-            [col(chave_a), col(count_lines_b)], // chave(s) do lado direito (lf_b)
+            [col(chave_a), col(count_lines_b)],
+            [col(chave_a), col(count_lines_b)],
             JoinType::Left.into(),
         )
         .drop_columns(&[count_lines_b])?;
@@ -224,8 +263,7 @@ fn join_with_interline_correlations(
             .cast(DataType::String),
     ]);
 
-    // Segundo join: lf_a preparado com o resultado do primeiro,
-    // por `chave_a` e `count_lines_a` dos dois lados.
+    // Segundo join: lf_a preparado com o resultado do primeiro.
     let final_lf: LazyFrame = lf_a_prepared
         .join(
             lf_b_with_correlation,
@@ -299,6 +337,24 @@ fn check_correlation_between_dataframes(lazyframe: LazyFrame) -> PolarsResult<Da
         .collect()?;
 
     Ok(dataframe)
+}
+
+/// Acrescenta a observação do pareamento à coluna de verificação.
+fn anexar_nota_do_pareamento(dataframe: DataFrame) -> PolarsResult<DataFrame> {
+    let verificacao: &str = coluna(Middle, "verificacao");
+
+    let com_nota: Expr = concat_str([col(verificacao), col(NOTA_DO_PAREAMENTO)], " | ", true);
+
+    dataframe
+        .lazy()
+        .with_column(
+            when(col(NOTA_DO_PAREAMENTO).is_null())
+                .then(col(verificacao))
+                .otherwise(com_nota)
+                .alias(verificacao),
+        )
+        .drop_columns(&[NOTA_DO_PAREAMENTO])?
+        .collect()
 }
 
 /// Execute os testes com:

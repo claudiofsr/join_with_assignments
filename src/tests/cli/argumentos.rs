@@ -69,3 +69,26 @@ fn exemplos_dispensa_arquivos_obrigatorios() {
         "sem -X, file1 e file2 são obrigatórios"
     );
 }
+
+#[test]
+/// `cargo test -- --show-output teste_de_logica`
+fn teste_de_logica() {
+    let args = ler(&[]).unwrap();
+    let salvas = Preferencias::default();
+
+    // O arquivo de configuração não guarda os arquivos de entrada: eles não mudam.
+    let (args1, gravadas) = args.clone().aplicar_preferencias(salvas.clone());
+    let mut args2 = args.clone();
+    args2.delimiter_input_1 = Some('|');
+    args2.delimiter_input_2 = Some(';');
+    args2.delimiter_output = Some(';');
+    args2.memory_mode = Some(salvas.memory_mode);
+
+    println!("args:   {args:?}");
+    println!("salvas: {salvas:?}\n");
+    println!("args1:  {args1:?}");
+    println!("args2:  {args2:?}");
+
+    assert_eq!(args1, args2);
+    assert_eq!(gravadas, salvas);
+}

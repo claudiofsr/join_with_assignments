@@ -93,38 +93,84 @@ Os arquivos são gravados no diretório atual, substituindo os de mesmo nome:
 A Situação 07 das bebidas frias só é aplicada a contribuinte varejista
 (constante `CONTRIBUINTE_E_VAREJISTA_DE_BEBIDAS_FRIAS`).
 
-## Pareamento (Kuhn-Munkres)
+## Pareamento passo a passo (EFD × Documentos Fiscais)
 
-**O problema do pareamento.** Para uma mesma chave de documento, cada lado pode ter vários
-itens. Precisamos ligar cada item da EFD ao item mais parecido do documento fiscal, de modo
-que a soma das diferenças seja a menor possível. Esse é o clássico problema de atribuição
-(assignment problem), resolvido aqui pelo algoritmo de Kuhn-Munkres (algoritmo húngaro),
-que encontra o pareamento de custo mínimo.
+Para uma mesma chave de nota fiscal, a EFD e o XML podem ter quantidades diferentes de
+itens, ordens trocadas ou itens agrupados. O programa liga cada linha da EFD ao item
+correspondente do documento em **5 passos automáticos** (sem intervenção manual e com
+segurança jurídica contra glosas contestáveis):
 
-**Como é feito.** O pareamento é por documento, e não sobre o arquivo inteiro:
+### Passo 1 — Agrupamento pela chave do documento
+`src/pareamento/polars_assignments.rs` normaliza chaves (incluindo CNPJ alfanumérico) e NCMs,
+agrupa os itens de cada lado pela `chave` e faz o *inner join* das chaves comuns. Os documentos
+são independentes e processados em paralelo com Rayon em `src/pareamento/correlacao.rs`.
 
-1. `src/pareamento/polars_assignments.rs` agrupa cada lado pela chave e reúne, em listas, os
-   números das linhas e os valores dos itens; o *inner join* mantém as chaves comuns.
-2. `src/pareamento/correlacao.rs` pareia os documentos em paralelo e devolve a tabela
-   (chave, linha da EFD, linha do documento). Qualquer falha interrompe a execução e informa a
-   chave: nenhum documento é ignorado em silêncio.
-3. `src/pareamento/munkres.rs` resolve a atribuição de `min(m, n)` pares, em `O(m² n)` com
-   `m <= n`. Os itens excedentes da lista maior ficam sem par.
+### Passo 2 — Conciliação de itens aglutinados ou repartidos (mesmo NCM)
+Antes da otimização item a item, `src/pareamento/conciliacao.rs` verifica se, dentro da
+**mesma chave e do mesmo NCM**, a soma de todos os itens da EFD bate ao centavo com a soma
+de todos os itens do documento fiscal (quando os valores individuais não batem 1-a-1).
+Somas parciais nunca são procuradas para evitar coincidências acidentais.
 
-Diferenças menores que R$ 1,00 pesam menos que as demais, o que favorece os valores quase
-iguais.
+- **Aglutinação (ex.: 1 linha na EFD = 2 itens na NF-e):** se o documento tem `"LIVRO A"`
+  (R$ 60,00, 0%) e `"LIVRO B"` (R$ 40,00, 0%) no NCM `4901.99.00`, e a EFD lançou R$ 100,00,
+  todos os itens do grupo são Alíquota Zero -> a Situação 03 glosa automaticamente, mesmo
+  com descrições diferentes.
+- **Repartição (ex.: 2 linhas na EFD = 1 item na NF-e):** se a NF-e tem `"LIVRO"` (R$ 100,00,
+  0%) e a EFD repartiu em R$ 40,00 e R$ 60,00, ambas as linhas recebem a glosa automática
+  (as linhas excedentes não duplicam o valor da nota na planilha).
+- **Grupo misto (segurança jurídica):** se a NF-e mistura `"LIVRO"` (R$ 60,00, 0%) e
+  `"CADERNO"` (R$ 40,00, 1,65%/7,60%) no mesmo NCM em uma linha de R$ 100,00 na EFD, não há
+  prova de quanto do crédito veio de cada item (art. 9º, § 2º, do DL nº 1.598/1977) ->
+  a Situação 03 **não glosa** e não gera pendência manual.
 
-**Desempate por NCM.** Entre os pareamentos de mesmo custo de valores, vale o que reúne mais
-itens de NCM idêntico. O NCM nunca compensa diferença de valores, nem de um centavo.
-**Atenção:** se os itens de mesmo valor têm NCM diferentes dos escriturados, a escolha entre
-eles continua arbitrária. Confira esses casos antes de glosar por NCM.
+### Passo 3 — Pré-fixação exata (`O(n)` para itens idênticos e `O(n log n)` para valores únicos)
+Nos itens restantes, antes de montar a matriz do algoritmo húngaro:
+- **Itens idênticos repetidos `(valor, NCM, descrição)`:** blocos com o mesmo valor em
+  centavos, mesmo NCM e mesma descrição (desde que compartilhem o mesmo enquadramento fiscal
+  na NF-e e não tenham colisão de prefixo com outros itens de mesmo valor) são casados em
+  `O(n)` diretamente em `correlacao.rs`.
+- **Valores únicos:** qualquer valor em centavos que apareça **uma única vez** na EFD e **uma
+  única vez** no documento é ligado imediatamente em `munkres.rs`. Como o custo é
+  estritamente subaditivo, esse par pertence obrigatoriamente ao ótimo global.
 
-Para ver o algoritmo em ação:
+### Passo 4 — Algoritmo Húngaro (Kuhn-Munkres) em centavos inteiros
+Os itens residuais vão para `src/pareamento/munkres.rs`, que opera em **centavos inteiros
+(`i128`)** (sem erros de ponto flutuante `f64`) e obedece à seguinte ordem estrita de decisão:
+
+1. **Diferença de valor** (critério soberano — nenhum desempate supera R$ 0,01):
+   - Exato ao centavo (`d = 0`): custo `0` (bônus estrito de exatidão).
+   - Demais diferenças (`d > 0`): `M + d` em centavos, minimizando a soma absoluta dos erros
+     sem distorções de limiares arbitrários.
+2. **Mesmo NCM** (`Código NCM`): 1º critério de desempate.
+3. **Descrição compatível** (normalizada sem acentos e pontuação; igualdade ou prefixo de
+   ao menos 8 caracteres, ex.: `"CAFÉ PILÃO"` casa com `"CAFE PILAO"`): 2º critério.
+4. **Desempate côncavo (`isqrt`)**: usado apenas quando valor, NCM e descrição empatam em
+   intervalos disjuntos (ex.: `[0, 1]` × `[2, 100]` escolhe `1 ↔ 2` em vez de decisão
+   arbitrária pela ordem das linhas).
+
+> O `Nº do Item` do C170 não é usado como desempate nem como fundamento de glosa porque
+> muitos ERPs renumeram sequencialmente os itens ao gerar a EFD, o que fragilizaria a
+> prova material perante a DRJ e o CARF.
+
+*Exemplo didático da hierarquia:* se a EFD tem R$ 10,00 (`NCM 1111`) e a NF-e tem
+R$ 10,00 (`NCM 2222`) e R$ 10,01 (`NCM 1111`), o programa casa `10,00 ↔ 10,00`, pois a
+diferença de R$ 0,01 sempre prevalece sobre o NCM. Se ambos custam R$ 10,00, vale o NCM;
+se também o NCM empatar, vale a descrição do produto.
+
+### Passo 5 — Sobrevivência exclusiva de pareamentos seguros (zero análise manual)
+Ao final da conciliação e do Munkres, `correlacao.rs` testa a unicidade global de cada par:
+- Em **grupos mistos** ou **empates globais** com item alternativo de **enquadramento fiscal
+  distinto** (livre ou trocável sem aumentar o custo ótimo), **o vínculo com a NF-e não é
+  emitido (`nfe = None`)**.
+- Apenas pareamentos seguros e inequívocos sobrevivem para as análises fiscais, garantindo
+  glosas totalmente automáticas e altamente resistentes a impugnações em DRJ e CARF.
+
+Para ver o algoritmo em ação com tabelas alinhadas, indentadas e coloridas:
 
 ```bash
-cargo test -- --show-output munkres_assignments_example
+cargo test -- --show-output --test-threads=1 munkres_assignments_example
+cargo test -- --show-output --test-threads=1 originais
 ```
-
 ## Rateio dos Créditos: base líquida, legislação e testes
 
 **A regra em uma frase:** o crédito nasce apenas da parcela do custo vinculada à receita não cumulativa; a parcela vinculada à receita cumulativa é excluída, e o valor declarado permanece visível em "Crédito vinculado à Receita Bruta Total".

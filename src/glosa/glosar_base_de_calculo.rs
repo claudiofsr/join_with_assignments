@@ -1,8 +1,8 @@
 use std::{env, fs::File, io::Write};
 
 use crate::{
-    Arguments, DataFrameExtension, ExprExtension, JoinResult, LazyFrameExtension,
-    PERIODO_DE_APURACAO_FINAL, PERIODO_DE_APURACAO_INICIAL,
+    Arguments, DataFrameExtension, ExprExtension, GRUPO_BASE_ZERO, GRUPO_ZERO_LC224, JoinResult,
+    LazyFrameExtension, PERIODO_DE_APURACAO_FINAL, PERIODO_DE_APURACAO_INICIAL,
     Side::{Left, Middle, Right},
     ToLiteralListExpr, adicionar_coluna_periodo_de_apuracao_inicial_e_final,
     aliquotas_reduzidas_lc_224, aquisicao_no_pais, cfop_de_entrada_em, codigo_nat_01, coluna,
@@ -312,15 +312,22 @@ fn glosar_extemporaneo(lazyframe: LazyFrame) -> JoinResult<LazyFrame> {
 ///
 /// Exige documento fiscal pareado, sem alíquotas, cujo NCM (e a descrição, quando a lei a
 /// exige) se enquadre na Alíquota Zero. O declarado apenas na EFD não basta.
+/// Para preservar a segurança jurídica (art. 9º, § 2º, do DL nº 1.598/1977), o pareamento descarta vínculos
+/// ambíguos ou de grupos mistos antes das glosas, sobrevivendo apenas vínculos seguros.
 fn analisar_situacao03(lazyframe: LazyFrame) -> JoinResult<LazyFrame> {
     const BASE_NO_DOCUMENTO: &str = "Alíquota Zero no Documento";
 
     let periodo_de_apuracao: &str = coluna(Left, "pa"); // "Período de Apuração"
 
     let ncm: &str = coluna(Right, "ncm"); // "Código NCM : NF Item (Todos)"
+    let ncm_efd: &str = coluna(Left, "ncm");
+    let origem_do_item: &str = coluna(Right, "origem");
     let descricao: &str = coluna(Right, "descricao_mercadoria");
     let aliq_pis: &str = coluna(Right, "aliq_pis");
     let aliq_cof: &str = coluna(Right, "aliq_cof");
+
+    let schema = lazyframe.clone().collect_schema()?;
+    let tem_grupo_zero = schema.contains(GRUPO_BASE_ZERO) && schema.contains(GRUPO_ZERO_LC224);
 
     let lazyframe: LazyFrame = lazyframe.with_column(RegimesFiscais::AliquotaZero.make_eval_expr(
         ncm,
@@ -328,22 +335,49 @@ fn analisar_situacao03(lazyframe: LazyFrame) -> JoinResult<LazyFrame> {
         BASE_NO_DOCUMENTO,
     ));
 
-    // Alíquotas de PIS/PASEP e de COFINS ausentes ou iguais a zero.
+    // Alíquotas de PIS/PASEP e de COFINS ausentes ou iguais a zero no item pareado.
     let sem_valor = |nome: &str| col(nome).is_null().or(col(nome).eq(lit(0)));
-    let aliquotas_sem_valor: Expr = sem_valor(aliq_pis).and(sem_valor(aliq_cof));
+    let tem_item_pareado: Expr = col(origem_do_item).is_not_null();
+    let aliquotas_sem_valor: Expr = tem_item_pareado
+        .clone()
+        .and(sem_valor(aliq_pis))
+        .and(sem_valor(aliq_cof));
 
     // Desde o Período de Apuração de abril/2026 a alíquota zero passou a 10% da alíquota padrão
     // (LC nº 224/2025), sem direito a crédito para o adquirente (art. 4º, § 7º).
-    let reducao_lc_224: Expr = col(periodo_de_apuracao)
+    let pa_lc_224: Expr = col(periodo_de_apuracao)
         .is_not_null()
-        .and(indice_do_mes(periodo_de_apuracao).gt_eq(lit(INICIO_DA_LC_224)))
+        .and(indice_do_mes(periodo_de_apuracao).gt_eq(lit(INICIO_DA_LC_224)));
+    let reducao_lc_224: Expr = tem_item_pareado
+        .clone()
+        .and(pa_lc_224.clone())
         .and(aliquotas_reduzidas_lc_224(aliq_pis, aliq_cof));
+
+    // Linhas repartidas na EFD dentro de grupo homogêneo 100% Alíquota Zero da NF-e.
+    let (base_doc, rep_sem_valor, rep_lc_224, ncm_exibido) = if tem_grupo_zero {
+        let rep = tem_item_pareado
+            .not()
+            .and(col(GRUPO_BASE_ZERO).is_not_null());
+        (
+            coalesce(&[col(BASE_NO_DOCUMENTO), col(GRUPO_BASE_ZERO)]),
+            rep.clone()
+                .and(col(GRUPO_ZERO_LC224).eq(lit(false)).fill_null(lit(false))),
+            rep.and(pa_lc_224)
+                .and(col(GRUPO_ZERO_LC224).eq(lit(true)).fill_null(lit(false))),
+            coalesce(&[col(ncm), col(ncm_efd)]),
+        )
+    } else {
+        (col(BASE_NO_DOCUMENTO), lit(false), lit(false), col(ncm))
+    };
+
+    let condicao_sem_valor = aliquotas_sem_valor.or(rep_sem_valor);
+    let condicao_lc_224 = reducao_lc_224.or(rep_lc_224);
 
     // A revenda de bens monofásicos (Situação 07) e de bens sujeitos à substituição tributária
     // (Situação 14) é tratada exclusivamente nessas situações.
     let situacao_03: Expr = filtro_de_aquisicoes_com_nfe()?
-        .and(aliquotas_sem_valor.or(reducao_lc_224.clone()))
-        .and(col(BASE_NO_DOCUMENTO).is_not_null())
+        .and(condicao_sem_valor.or(condicao_lc_224.clone()))
+        .and(base_doc.clone().is_not_null())
         .and(
             revenda_de_monofasico()?
                 .or(revenda_de_bebidas_frias()?.and(lit(CONTRIBUINTE_E_VAREJISTA_DE_BEBIDAS_FRIAS)))
@@ -362,7 +396,7 @@ fn analisar_situacao03(lazyframe: LazyFrame) -> JoinResult<LazyFrame> {
             lit("não dará direito a crédito o valor da aquisição de bens ou serviços"),
             lit("não sujeitos ao pagamento da contribuição."),
             lit("Conforme NFe/CTe de aquisição,"),
-            when(reducao_lc_224)
+            when(condicao_lc_224)
                 .then(trechos(&[
                     "foram constatadas alíquotas de PIS/PASEP e de COFINS reduzidas a 10%",
                     "das alíquotas padrão, sem direito a crédito (art. 4º, § 7º, da LC",
@@ -372,14 +406,20 @@ fn analisar_situacao03(lazyframe: LazyFrame) -> JoinResult<LazyFrame> {
                     "foram constatadas alíquotas de PIS/PASEP e de COFINS iguais a Zero.",
                 )),
             lit("NCM"),
-            col(ncm),
+            ncm_exibido,
             lit(":"),
-            col(BASE_NO_DOCUMENTO),
+            base_doc,
         ],
         lit(0),
     )?;
 
-    Ok(lazyframe.drop_columns(&[BASE_NO_DOCUMENTO])?)
+    let mut colunas_temp = vec![BASE_NO_DOCUMENTO];
+    if tem_grupo_zero {
+        colunas_temp.push(GRUPO_BASE_ZERO);
+        colunas_temp.push(GRUPO_ZERO_LC224);
+    }
+
+    Ok(lazyframe.drop_columns(&colunas_temp)?)
 }
 
 /// **Situação 04:** frete somado indevidamente à base quando pago pelo remetente.

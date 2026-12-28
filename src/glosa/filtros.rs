@@ -10,6 +10,7 @@ use claudiofsr_lib::{
 };
 
 use polars::prelude::*;
+use serde::{Deserialize, Serialize};
 
 /// Verifica se as colunas são iguais.
 pub fn equal(col_a: &str, col_b: &str) -> Expr {
@@ -56,6 +57,35 @@ pub fn aliquotas_iguais_em(coluna_pis: &str, coluna_cofins: &str, pis: f64, cofi
     };
 
     igual_a(coluna_pis, pis).and(igual_a(coluna_cofins, cofins))
+}
+
+/// Enquadramento das alíquotas de PIS/PASEP e COFINS de um item do documento fiscal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum EnquadramentoAliquota {
+    SemValor,
+    ReduzidaLc224,
+    Tributada,
+}
+
+/// Classifica as alíquotas de PIS/PASEP e COFINS de um item para fins da Situação 03.
+pub fn classificar_aliquotas_do_item(
+    pis: Option<f64>,
+    cofins: Option<f64>,
+) -> EnquadramentoAliquota {
+    let sem = |v: Option<f64>| v.is_none_or(|x| x == 0.0);
+    let igual = |v: Option<f64>, esperado: f64| {
+        v.is_some_and(|x| (x - esperado).abs() < TOLERANCIA_DE_ALIQUOTA)
+    };
+
+    if sem(pis) && sem(cofins) {
+        EnquadramentoAliquota::SemValor
+    } else if (igual(pis, 0.165) && igual(cofins, 0.76))
+        || (igual(pis, 0.065) && igual(cofins, 0.30))
+    {
+        EnquadramentoAliquota::ReduzidaLc224
+    } else {
+        EnquadramentoAliquota::Tributada
+    }
 }
 
 /// Alíquotas reduzidas a 10% da alíquota padrão (LC nº 224/2025, desde 01/04/2026) em

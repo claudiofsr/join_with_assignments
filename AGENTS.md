@@ -79,3 +79,36 @@ Ao executar `./fix01.py` (02, 03, em diante) em `~/Documents/Rust/projects/join_
 aplicar as alterações diretamente nos arquivos do projeto, em estrita conformidade com
 todos os mandamentos anteriores. O que já foi corretamente implementado não é
 reapresentado, por economia e agilidade. Cada `fixnn.py` é idempotente e cirúrgico.
+
+## 12. Pareamento (EFD × Documentos Fiscais, Kuhn-Munkres e Segurança Jurídica)
+1. **Escopo e concorrência:** o pareamento ocorre documento a documento pela mesma chave
+   (`chave`), em paralelo via Rayon (`correlacionar_linhas`); falhas interrompem com a chave.
+2. **Conciliação por NCM e soma (`conciliacao.rs`):** dentro da mesma chave e mesmo NCM,
+   se a soma total da EFD igualar ao centavo a soma total do documento (sem buscar somas
+   parciais), as linhas são pareadas entre si antes do Munkres.
+3. **Pré-fixação exata:**
+   - Itens repetidos idênticos `(valor_centavos, NCM, descrição)` com mesmo enquadramento
+     fiscal na NF-e e sem colisão de prefixo são pré-fixados em `O(n)` em `correlacao.rs`.
+   - Valores únicos idênticos ao centavo são pré-fixados em `O((m + n) log(m + n))` em `munkres.rs`.
+4. **Kuhn-Munkres em centavos inteiros (`munkres.rs`):**
+   - Operar sempre em centavos inteiros (`i128`), sem aritmética `f64` na matriz de pesos.
+   - Custo de valor estritamente subaditivo (`0` se exato ao centavo; `M + d` se `d > 0`),
+     maximizando casamentos exatos e minimizando a soma das diferenças sem limiar arbitrário.
+   - Hierarquia lexicográfica estrita: `custo_valor > NCM > Descrição (sem
+     acentos/pontuação) > desempate côncavo isqrt`. Nenhum desempate compensa R$ 0,01.
+   - `Nº do Item` (`NUM_ITEM` do C170) não participa do desempate por sofrer renumeração
+     sequencial em ERPs (segurança probatória em DRJ e CARF).
+5. **Descarte na origem de pareamentos ambíguos (sem colunas auxiliares de ambiguidade):**
+   - Só sobrevive pareamento seguro e não ambíguo (`nfe: Some(...)`).
+   - Em grupos mistos ou empates globais entre itens de enquadramento fiscal distinto, o
+     vínculo com a NF-e não é emitido (`nfe: None`). Grupos conciliados homogêneos em
+     Alíquota Zero recebem glosa automática (inclusive linhas repartidas `EFD > NF-e` sem
+     duplicar valores da nota e mesmo com descrições comerciais distintas).
+
+## 13. Glosas Automáticas, Seguras e Defensáveis em DRJ e CARF
+1. **Zero revisão manual:** pareamento e glosas são integralmente automáticos, sem gerar
+   pendências de vistoria ou conferência posterior (`"conferir"` proibido).
+2. **Apenas glosas juridicamente robustas:** somente são mantidas as glosas lastreadas em
+   prova material objetiva e inequívoca (art. 142 do CTN; art. 9º, §§ 1º e 2º, do DL
+   nº 1.598/1977), com baixa probabilidade de reforma ou anulação em órgãos julgadores
+   superiores (DRJ e CARF).
