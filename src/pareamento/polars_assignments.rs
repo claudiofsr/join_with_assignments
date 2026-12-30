@@ -12,8 +12,15 @@ use crate::{
 
 /// Obtém, com o Polars, o DataFrame resultante do pareamento de Munkres.
 ///
-/// Um `DataFrame` é formado por colunas de mesmo comprimento.
+/// Pipeline (resumo):
+/// 1. Lê CSVs → LazyFrames com índice de linha (`count_lines`).
+/// 2. Formata chaves/NCM e arredonda valores.
+/// 3. Agrupa por chave (EFD: período+chave; NF-e: chave) → listas de itens.
+/// 4. Inner-join pelas chaves comuns.
+/// 5. `correlacionar_linhas` (Munkres + conciliação + descarte de ambiguidade).
+/// 6. Reinjeta os pares nas linhas originais e anexa nota de verificação.
 ///
+/// Um `DataFrame` é formado por colunas de mesmo comprimento.
 pub fn get_dataframe_after_assignments(args: &Arguments) -> JoinResult<DataFrame> {
     let count_lines_left = coluna(Left, "count_lines");
     let count_lines_right = coluna(Right, "count_lines");
@@ -231,6 +238,11 @@ fn join_lazyframes(lazyframe_a: LazyFrame, lazyframe_b: LazyFrame) -> PolarsResu
     Ok(dataframe)
 }
 
+/// Reinjeta os pares (count_lines EFD ↔ count_lines NF-e) nas linhas originais.
+///
+/// Dois joins em sequência:
+/// 1. correlação ⟕ lf_b  → traz colunas da NF-e para cada par;
+/// 2. lf_a ⟕ resultado   → mantém todas as linhas da EFD (Left).
 fn join_with_interline_correlations(
     lf_a: LazyFrame,
     lf_b: LazyFrame,

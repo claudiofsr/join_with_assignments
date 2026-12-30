@@ -165,6 +165,8 @@ impl Documento {
     ) -> Vec<(usize, usize)> {
         type ChaveIdentica<'a> = (i128, &'a str, &'a str);
 
+        // Buckets por valor puro (para detectar colisão de prefixo) e por
+        // (valor, NCM, descrição) (para pré-fixar réplicas idênticas).
         let mut por_valor_efd: HashMap<i128, Vec<usize>> = HashMap::new();
         let mut buckets_efd: HashMap<ChaveIdentica<'_>, Vec<usize>> = HashMap::new();
         for &i in resto_efd.iter() {
@@ -203,9 +205,11 @@ impl Documento {
             let Some(idxs_nfe) = buckets_nfe.get(&chave) else {
                 continue;
             };
+            // Não há disputa entre réplicas da EFD se cnt_efd <= cnt_nfe.
             if idxs_efd.len() > idxs_nfe.len() {
                 continue;
             }
+            // Homogeneidade fiscal: todos os itens NF-e do bucket com o mesmo enquadramento.
             let primeiro_enq = self.enquadramento_nfe(idxs_nfe[0]);
             if idxs_nfe
                 .iter()
@@ -214,7 +218,7 @@ impl Documento {
                 continue;
             }
 
-            // Garante ausência de colisão por prefixo com outro item de mesmo valor.
+            // Colisão de prefixo: outro item de mesmo valor, descrição compatível, fora do bucket.
             let colisao_nfe = por_valor_nfe.get(&v_c).is_some_and(|lista| {
                 lista.iter().any(|&j| {
                     let outra = self.descricoes_nfe[j].as_deref();
@@ -248,6 +252,11 @@ impl Documento {
     /// Pareia as linhas do documento de forma automática e juridicamente segura:
     /// só sobrevivem vínculos seguros (`nfe: Some(...)`); grupos mistos e empates
     /// globais ambíguos são descartados na origem (`nfe: None`).
+    ///
+    /// Ordem de etapas:
+    /// 1. Grupos conciliados por NCM+soma → Munkres restrito (ou descarte se misto).
+    /// 2. Pré-fixação O(n) de réplicas idênticas (valor, NCM, descrição).
+    /// 3. Munkres no residual + checagem de empate global entre regimes distintos.
     fn parear(&self) -> JoinResult<Vec<Par>> {
         let n_efd = self.linhas_efd.len();
         let n_nfe = self.linhas_nfe.len();
@@ -292,6 +301,7 @@ impl Documento {
         let mut resto_efd: Vec<usize> = (0..n_efd).collect();
         let mut resto_nfe: Vec<usize> = (0..n_nfe).collect();
 
+        // --- Etapa 1: grupos conciliados (aglutinação / repartição por NCM) ---
         for grupo in &grupos {
             resto_efd.retain(|i| !grupo.efd.contains(i));
             resto_nfe.retain(|j| !grupo.nfe.contains(j));
@@ -304,7 +314,7 @@ impl Documento {
             let nota = self.nota(grupo, grupo_misto);
 
             if grupo_misto {
-                // Grupo misto: nenhum vínculo arbitrário sobrevive.
+                // Grupo misto: nenhum vínculo arbitrário sobrevive (segurança jurídica).
                 for &i in &grupo.efd {
                     pares.push(Par {
                         efd: self.linhas_efd[i],
@@ -318,6 +328,7 @@ impl Documento {
             }
 
             let escolhidos = self.parear_itens(&grupo.efd, &grupo.nfe)?;
+            // Metadados de Alíquota Zero só para linhas repartidas (sem par 1-a-1).
             let (rep_base, rep_lc224) = if self.grupo_elegivel_situacao03(grupo) {
                 match (primeiro, self.base_legal_zero_nfe(grupo.nfe[0])) {
                     (EnquadramentoItemNfe::AliquotaZeroSemValor, Some(b)) => (Some(b), Some(false)),
@@ -345,7 +356,7 @@ impl Documento {
             }
         }
 
-        // Pré-fixação em O(n) de itens repetidos idênticos (valor, NCM, descrição).
+        // --- Etapa 2: pré-fixação O(n) de réplicas idênticas ---
         for (i, j) in self.pre_fixar_itens_identicos(&mut resto_efd, &mut resto_nfe, &efd_c, &nfe_c)
         {
             pares.push(Par {
@@ -357,7 +368,9 @@ impl Documento {
             });
         }
 
+        // --- Etapa 3: Munkres residual + descarte de empate global entre regimes ---
         let escolhidos_resto = self.parear_itens(&resto_efd, &resto_nfe)?;
+        // dono_nfe[j] = i  (quem da EFD ficou com o item j da NF-e no ótimo atual)
         let dono_nfe: HashMap<usize, usize> =
             escolhidos_resto.iter().map(|&(i, j)| (j, i)).collect();
 
@@ -374,6 +387,9 @@ impl Documento {
             let peso_ij = escala.peso_total(efd_c[i], nfe_c[j], self.desempate(i, j));
 
             // Empate global entre regimes distintos: descarta o vínculo (nfe: None).
+            // Dois cenários de ambiguidade:
+            //   a) k livre e peso(i,k) == peso(i,j);
+            //   b) k já atribuído a i_outro e a troca (i↔i_outro, j↔k) tem o mesmo custo total.
             let ambiguo = resto_nfe.iter().any(|&k| {
                 if k == j || self.enquadramento_nfe(k) == enq_j {
                     return false;
@@ -552,6 +568,9 @@ fn ler_documentos(dataframe: &DataFrame) -> JoinResult<Vec<Documento>> {
 }
 
 /// Correlaciona as linhas da EFD com as dos Documentos Fiscais, chave a chave.
+///
+/// Execução em paralelo (Rayon): cada documento é independente; falha em uma chave
+/// interrompe o conjunto com mensagem que identifica a chave.
 pub(crate) fn correlacionar_linhas(dataframe: &DataFrame) -> JoinResult<DataFrame> {
     let documentos = ler_documentos(dataframe)?;
 

@@ -23,8 +23,10 @@ impl Desempate {
     /// de NCM nem qualquer diferença de valor.
     #[inline]
     pub(crate) fn penalidade(self, base: i128) -> i128 {
+        // 0 = critério satisfeito (melhor); 1 = não satisfeito (pior).
         let p_ncm = i128::from(!self.mesmo_ncm);
         let p_desc = i128::from(!self.mesma_descricao);
+        // NCM ocupa o dígito "alto"; descrição o "baixo". NCM sempre manda.
         p_ncm * base + p_desc
     }
 }
@@ -35,6 +37,9 @@ impl Desempate {
 /// 1. `custo_valor` (casamento exato ao centavo -> soma mínima das diferenças em centavos);
 /// 2. `Desempate` (`NCM > Descrição`);
 /// 3. `isqrt(delta_c)` (desempate côncavo determinístico para intervalos disjuntos).
+///
+/// A composição multiplica cada nível por uma base maior que o máximo do nível
+/// inferior, garantindo que nenhum desempate "compre" R$ 0,01 de diferença de valor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct EscalaMunkres {
     pub folga_c: i128,
@@ -45,8 +50,11 @@ pub(crate) struct EscalaMunkres {
 
 impl EscalaMunkres {
     pub(crate) fn new(linhas: usize, folga_c: i128) -> Self {
+        // base > nº de linhas => penalidade de descrição < 1 "unidade" de NCM.
         let base_desempate = linhas as i128 + 1;
+        // escala_desempate cobre o intervalo inteiro de (NCM, descrição).
         let escala_desempate = base_desempate * base_desempate;
+        // isqrt(folga) limita o desempate côncavo; base_concavo o isola do nível acima.
         let max_isqrt = isqrt_i128(folga_c.saturating_mul(2).max(1));
         let base_concavo = linhas as i128 * (max_isqrt + 1) + 1;
         Self {
@@ -58,6 +66,9 @@ impl EscalaMunkres {
     }
 
     /// Peso composto de parear `a_c` com `b_c` (ambos em centavos) sob `desempate`.
+    ///
+    /// Fórmula (menor = melhor):
+    ///   ((custo_valor * escala_desempate + penalidade_NCM_desc) * base_concavo) + isqrt(|a-b|)
     #[inline]
     pub(crate) fn peso_total(self, a_c: i128, b_c: i128, desempate: Desempate) -> i128 {
         let d = (a_c - b_c).abs();
@@ -78,12 +89,13 @@ pub(super) fn para_centavos(valor: f64) -> JoinResult<i128> {
     }
 }
 
-/// Raiz quadrada inteira (floor) para `n >= 0`.
+/// Raiz quadrada inteira (floor) para `n >= 0` — desempate côncavo estável.
 #[inline]
 fn isqrt_i128(n: i128) -> i128 {
     if n <= 0 {
         return 0;
     }
+    // Método de Newton / Heron em inteiros.
     let mut x = n;
     let mut y = (x + 1) >> 1;
     while y < x {
@@ -104,6 +116,7 @@ fn isqrt_i128(n: i128) -> i128 {
 /// garantindo a exatidão matemática da pré-fixação.
 #[inline]
 pub(super) fn custo_valor_centavos(d: i128, folga_c: i128) -> i128 {
+    // Exato → custo 0 (máxima prioridade). Qualquer diferença paga M + d.
     if d == 0 { 0 } else { folga_c.max(1) + d }
 }
 
@@ -156,6 +169,7 @@ pub fn munkres_assignments(
         return Ok(Vec::new());
     }
 
+    // Trabalhamos só em centavos i128: a matriz de pesos não sofre ruído de f64.
     let efd_c: Vec<i128> = efd
         .iter()
         .copied()
@@ -166,24 +180,29 @@ pub fn munkres_assignments(
         .copied()
         .map(para_centavos)
         .collect::<JoinResult<_>>()?;
+    // folga_c = maior |valor| em centavos; usado como M no custo subaditivo.
     let folga_c = efd_c
         .iter()
         .chain(nfe_c.iter())
         .fold(0i128, |maior, &v| maior.max(v.abs()));
 
     // Pré-fixação exata: valor idêntico com ocorrência única em ambos os lados.
+    // Subaditividade do custo garante que esses pares pertencem ao ótimo global.
     let (mut pares, resto_efd, resto_nfe) = pre_fixar_pares_exatos(&efd_c, &nfe_c);
 
     if !resto_efd.is_empty() && !resto_nfe.is_empty() {
         let efd_res: Vec<i128> = resto_efd.iter().map(|&i| efd_c[i]).collect();
         let nfe_res: Vec<i128> = resto_nfe.iter().map(|&j| nfe_c[j]).collect();
 
+        // Matriz retangular: lista menor nas linhas (pathfinding exige).
         let (pesos, _) = montar_matriz_de_pesos(&efd_res, &nfe_res, folga_c, |a, b| {
             criterio(resto_efd[a], resto_nfe[b])
         })?;
+        // kuhn_munkres_min devolve (custo_total, atribuição linha → coluna).
         let (_custo_total, atribuicoes) = kuhn_munkres_min(&pesos);
 
         for (linha, coluna) in atribuicoes.into_iter().enumerate() {
+            // Converte coordenadas da matriz de volta aos índices originais.
             let (a, b) = posicao(&efd_res, &nfe_res, linha, coluna);
             pares.push((resto_efd[a], resto_nfe[b]));
         }
@@ -195,10 +214,13 @@ pub fn munkres_assignments(
 }
 
 /// Extrai pares cujo valor em centavos aparece uma única vez na EFD e uma única vez na NF-e.
+///
+/// Se o valor se repete em qualquer lado, o mapa marca `None` e o item fica para o Munkres.
 fn pre_fixar_pares_exatos(
     efd_c: &[i128],
     nfe_c: &[i128],
 ) -> (Vec<(usize, usize)>, Vec<usize>, Vec<usize>) {
+    // valor → Some(índice) se único; None se repetido.
     let mut mapa_efd: HashMap<i128, Option<usize>> = HashMap::with_capacity(efd_c.len());
     for (i, &v) in efd_c.iter().enumerate() {
         mapa_efd
@@ -220,6 +242,7 @@ fn pre_fixar_pares_exatos(
     let mut pares = Vec::new();
 
     for (i, &v) in efd_c.iter().enumerate() {
+        // Só fixa se o valor é único nos dois lados.
         if let (Some(Some(_)), Some(Some(j))) = (mapa_efd.get(&v), mapa_nfe.get(&v)) {
             fixo_efd[i] = true;
             fixo_nfe[*j] = true;
@@ -233,6 +256,9 @@ fn pre_fixar_pares_exatos(
 }
 
 /// Converte entre a posição `(linha, coluna)` da matriz e `(índice em efd, índice em nfe)`.
+///
+/// Quando a NF-e é a lista menor, as linhas da matriz são NF-e e as colunas EFD —
+/// por isso a troca de eixos.
 fn posicao<T>(efd: &[T], nfe: &[T], a: usize, b: usize) -> (usize, usize) {
     if efd.len() > nfe.len() {
         (b, a)

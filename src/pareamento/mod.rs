@@ -1,3 +1,13 @@
+/*!
+Pareamento EFD × Documentos Fiscais.
+
+Submódulos:
+- `conciliacao` — grupos por NCM cuja soma confere (aglutinação/repartição);
+- `munkres` — Kuhn-Munkres em centavos + pré-fixação de valores únicos;
+- `correlacao` — orquestra documento a documento (Rayon), descarte de ambiguidade;
+- `polars_assignments` — pipeline Polars até o DataFrame final.
+*/
+
 mod conciliacao;
 mod correlacao;
 mod munkres;

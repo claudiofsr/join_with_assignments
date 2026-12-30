@@ -20,12 +20,19 @@ pub(super) struct Grupo {
 
 /// Grupos de um documento em que os totais conferem, mas os valores não se
 /// correspondem um a um (houve aglutinação ou repartição).
+///
+/// Fluxo:
+/// 1. Agrupa índices por NCM (EFD e NF-e).
+/// 2. Para cada NCM, converte valores em centavos ordenados.
+/// 3. Mantém o grupo só se as listas diferem (não é 1-a-1 trivial) e as somas
+///    em centavos são iguais.
 pub(super) fn grupos_conciliados(
     valores_efd: &[f64],
     ncms_efd: &[Option<String>],
     valores_nfe: &[f64],
     ncms_nfe: &[Option<String>],
 ) -> Vec<Grupo> {
+    // BTreeMap mantém NCM em ordem estável (determinismo nos testes).
     let mut por_ncm: BTreeMap<&str, (Vec<usize>, Vec<usize>)> = BTreeMap::new();
 
     for (i, ncm) in ncms_efd.iter().enumerate() {
@@ -42,10 +49,11 @@ pub(super) fn grupos_conciliados(
     por_ncm
         .into_iter()
         .filter(|(_, (efd, nfe))| {
+            // Listas de centavos ordenados; comparação e soma em i64.
             let (a, b) = (centavos(valores_efd, efd), centavos(valores_nfe, nfe));
             !a.is_empty()
                 && !b.is_empty()
-                && a != b
+                && a != b // se idênticas, o Munkres já resolve 1-a-1
                 && a.iter().sum::<i64>() == b.iter().sum::<i64>()
         })
         .map(|(ncm, (efd, nfe))| Grupo {
