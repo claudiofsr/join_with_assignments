@@ -1,12 +1,13 @@
-/*!
-Pareamento EFD × Documentos Fiscais.
-
-Submódulos:
-- `conciliacao` — grupos por NCM cuja soma confere (aglutinação/repartição);
-- `munkres` — Kuhn-Munkres em centavos + pré-fixação de valores únicos;
-- `correlacao` — orquestra documento a documento (Rayon), descarte de ambiguidade;
-- `polars_assignments` — pipeline Polars até o DataFrame final.
-*/
+//! Pareamento EFD × Documentos Fiscais.
+//!
+//! Submódulos:
+//! - `conciliacao` — grupos por NCM cuja soma confere (aglutinação/repartição);
+//! - `munkres` — Kuhn-Munkres em centavos + pré-fixação de valores únicos;
+//! - `correlacao` — orquestra documento a documento (Rayon), descarte de ambiguidade;
+//! - `polars_assignments` — pipeline Polars até o DataFrame final.
+//!
+//! Complexidade típica por documento: pré-fixações O(n log n) + húngaro O(L²·C)
+//! no residual (L = min itens, C = max). Paralelismo por chave via Rayon.
 
 mod conciliacao;
 mod correlacao;

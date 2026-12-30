@@ -61,6 +61,7 @@ struct Documento {
 }
 
 /// Remove acentos comuns da língua portuguesa para comparação robusta entre ERP e XML.
+#[inline]
 fn sem_acento(c: char) -> char {
     match c {
         'á' | 'à' | 'â' | 'ã' | 'ä' | 'Á' | 'À' | 'Â' | 'Ã' | 'Ä' => 'A',
@@ -93,6 +94,7 @@ fn normalizar_texto(texto: &str) -> Option<String> {
 
 /// Verifica se duas descrições normalizadas representam o mesmo item,
 /// tolerando truncamento de prefixo na EFD a partir de 8 caracteres.
+#[inline]
 fn descricoes_compativeis(a: Option<&str>, b: Option<&str>) -> bool {
     match (a, b) {
         (Some(da), Some(db)) => {
@@ -104,6 +106,7 @@ fn descricoes_compativeis(a: Option<&str>, b: Option<&str>) -> bool {
     }
 }
 
+#[inline]
 fn eh_cfop_de_insumo(cfop: i64) -> bool {
     i32::try_from(cfop)
         .is_ok_and(|c| CFOP_DE_ARMAZENAGEM.contains(&c) || CFOP_DE_INDUSTRIALIZACAO.contains(&c))
@@ -111,6 +114,7 @@ fn eh_cfop_de_insumo(cfop: i64) -> bool {
 
 impl Documento {
     /// Critérios de desempate entre o item `i` da EFD e o item `j` da NF-e (`NCM > Descrição`).
+    #[inline]
     fn desempate(&self, i: usize, j: usize) -> Desempate {
         let ncm = &self.ncms_efd[i];
         Desempate {
@@ -156,6 +160,8 @@ impl Documento {
     /// - `1 <= cnt_efd <= cnt_nfe` (garante ausência de disputa entre réplicas da EFD);
     /// - todos os itens da NF-e no grupo possuem o mesmo `enquadramento_nfe`;
     /// - não há colisão de prefixo com outro item de mesmo `valor_c` fora do grupo.
+    ///
+    /// HashMaps dimensionados por `resto_*` para evitar rehash no caminho quente.
     fn pre_fixar_itens_identicos(
         &self,
         resto_efd: &mut Vec<usize>,
@@ -167,8 +173,9 @@ impl Documento {
 
         // Buckets por valor puro (para detectar colisão de prefixo) e por
         // (valor, NCM, descrição) (para pré-fixar réplicas idênticas).
-        let mut por_valor_efd: HashMap<i128, Vec<usize>> = HashMap::new();
-        let mut buckets_efd: HashMap<ChaveIdentica<'_>, Vec<usize>> = HashMap::new();
+        let mut por_valor_efd: HashMap<i128, Vec<usize>> = HashMap::with_capacity(resto_efd.len());
+        let mut buckets_efd: HashMap<ChaveIdentica<'_>, Vec<usize>> =
+            HashMap::with_capacity(resto_efd.len());
         for &i in resto_efd.iter() {
             por_valor_efd.entry(efd_c[i]).or_default().push(i);
             if let (Some(ncm), Some(desc)) = (
@@ -182,8 +189,9 @@ impl Documento {
             }
         }
 
-        let mut por_valor_nfe: HashMap<i128, Vec<usize>> = HashMap::new();
-        let mut buckets_nfe: HashMap<ChaveIdentica<'_>, Vec<usize>> = HashMap::new();
+        let mut por_valor_nfe: HashMap<i128, Vec<usize>> = HashMap::with_capacity(resto_nfe.len());
+        let mut buckets_nfe: HashMap<ChaveIdentica<'_>, Vec<usize>> =
+            HashMap::with_capacity(resto_nfe.len());
         for &j in resto_nfe.iter() {
             por_valor_nfe.entry(nfe_c[j]).or_default().push(j);
             if let (Some(ncm), Some(desc)) = (
@@ -197,7 +205,7 @@ impl Documento {
             }
         }
 
-        let mut fixos = Vec::new();
+        let mut fixos = Vec::with_capacity(resto_efd.len().min(resto_nfe.len()));
         let mut usados_efd = vec![false; self.linhas_efd.len()];
         let mut usados_nfe = vec![false; self.linhas_nfe.len()];
 
@@ -257,6 +265,8 @@ impl Documento {
     /// 1. Grupos conciliados por NCM+soma → Munkres restrito (ou descarte se misto).
     /// 2. Pré-fixação O(n) de réplicas idênticas (valor, NCM, descrição).
     /// 3. Munkres no residual + checagem de empate global entre regimes distintos.
+    ///
+    /// `pares` é reservado com `n_efd` (uma linha de saída por item EFD).
     fn parear(&self) -> JoinResult<Vec<Par>> {
         let n_efd = self.linhas_efd.len();
         let n_nfe = self.linhas_nfe.len();
@@ -297,7 +307,8 @@ impl Documento {
             &self.ncms_nfe,
         );
 
-        let mut pares = Vec::new();
+        // Uma saída por linha EFD: reserva evita realocações nas três etapas.
+        let mut pares = Vec::with_capacity(n_efd);
         let mut resto_efd: Vec<usize> = (0..n_efd).collect();
         let mut resto_nfe: Vec<usize> = (0..n_nfe).collect();
 
@@ -372,7 +383,7 @@ impl Documento {
         let escolhidos_resto = self.parear_itens(&resto_efd, &resto_nfe)?;
         // dono_nfe[j] = i  (quem da EFD ficou com o item j da NF-e no ótimo atual)
         let dono_nfe: HashMap<usize, usize> =
-            escolhidos_resto.iter().map(|&(i, j)| (j, i)).collect();
+            HashMap::from_iter(escolhidos_resto.iter().map(|&(i, j)| (j, i)));
 
         let folga_c = resto_efd
             .iter()
@@ -571,6 +582,9 @@ fn ler_documentos(dataframe: &DataFrame) -> JoinResult<Vec<Documento>> {
 ///
 /// Execução em paralelo (Rayon): cada documento é independente; falha em uma chave
 /// interrompe o conjunto com mensagem que identifica a chave.
+///
+/// Pré-aloca os vetores de saída com a soma dos comprimentos, evitando realocações
+/// no zip final documento × pares.
 pub(crate) fn correlacionar_linhas(dataframe: &DataFrame) -> JoinResult<DataFrame> {
     let documentos = ler_documentos(dataframe)?;
 

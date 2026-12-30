@@ -40,6 +40,8 @@ impl Desempate {
 ///
 /// A composição multiplica cada nível por uma base maior que o máximo do nível
 /// inferior, garantindo que nenhum desempate "compre" R$ 0,01 de diferença de valor.
+///
+/// Complexidade de `peso_total`: O(1). A escala é calculada uma vez por matriz.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct EscalaMunkres {
     pub folga_c: i128,
@@ -90,12 +92,13 @@ pub(super) fn para_centavos(valor: f64) -> JoinResult<i128> {
 }
 
 /// Raiz quadrada inteira (floor) para `n >= 0` — desempate côncavo estável.
+///
+/// Newton/Heron em inteiros: O(log n) iterações, tipicamente < 10 para centavos fiscais.
 #[inline]
 fn isqrt_i128(n: i128) -> i128 {
     if n <= 0 {
         return 0;
     }
-    // Método de Newton / Heron em inteiros.
     let mut x = n;
     let mut y = (x + 1) >> 1;
     while y < x {
@@ -140,6 +143,10 @@ que resolve de forma ótima o problema de atribuição de custo mínimo.
    pré-fixados em `O((m + n) log(m + n))` — garantidos no ótimo global pela
    subaditividade estrita do custo.
 2. Os itens residuais são pareados por Kuhn-Munkres (`custo_valor > NCM > Descrição > isqrt`).
+
+Complexidade dominante: O(L²·C) no residual, com L = min(m,n) e C = max(m,n).
+Em documentos fiscais típicos (dezenas de itens), o custo é irrelevante; a pré-fixação
+reduz L e C antes da matriz.
 
 Devolve os pares `(índice em efd, índice em nfe)`, ordenados pelo índice da EFD.
 São `min(efd.len(), nfe.len())` pares: os itens excedentes da lista maior ficam sem par.
@@ -195,12 +202,15 @@ pub fn munkres_assignments(
         let nfe_res: Vec<i128> = resto_nfe.iter().map(|&j| nfe_c[j]).collect();
 
         // Matriz retangular: lista menor nas linhas (pathfinding exige).
+        // Alocação única de L·C pesos i128; L e C já reduzidos pela pré-fixação.
         let (pesos, _) = montar_matriz_de_pesos(&efd_res, &nfe_res, folga_c, |a, b| {
             criterio(resto_efd[a], resto_nfe[b])
         })?;
         // kuhn_munkres_min devolve (custo_total, atribuição linha → coluna).
         let (_custo_total, atribuicoes) = kuhn_munkres_min(&pesos);
 
+        // Reserva evita realocações no empilhamento residual + pré-fixados.
+        pares.reserve(atribuicoes.len());
         for (linha, coluna) in atribuicoes.into_iter().enumerate() {
             // Converte coordenadas da matriz de volta aos índices originais.
             let (a, b) = posicao(&efd_res, &nfe_res, linha, coluna);
@@ -208,6 +218,7 @@ pub fn munkres_assignments(
         }
     }
 
+    // Ordem estável pelo índice EFD (determinismo para testes e abas).
     pares.sort_unstable();
 
     Ok(pares)
@@ -216,6 +227,7 @@ pub fn munkres_assignments(
 /// Extrai pares cujo valor em centavos aparece uma única vez na EFD e uma única vez na NF-e.
 ///
 /// Se o valor se repete em qualquer lado, o mapa marca `None` e o item fica para o Munkres.
+/// Complexidade: O((m+n) log) esperada (HashMap).
 fn pre_fixar_pares_exatos(
     efd_c: &[i128],
     nfe_c: &[i128],
@@ -239,7 +251,8 @@ fn pre_fixar_pares_exatos(
 
     let mut fixo_efd = vec![false; efd_c.len()];
     let mut fixo_nfe = vec![false; nfe_c.len()];
-    let mut pares = Vec::new();
+    // No pior caso todos os valores únicos casam; reserva evita growth geométrico.
+    let mut pares = Vec::with_capacity(efd_c.len().min(nfe_c.len()));
 
     for (i, &v) in efd_c.iter().enumerate() {
         // Só fixa se o valor é único nos dois lados.
@@ -258,7 +271,8 @@ fn pre_fixar_pares_exatos(
 /// Converte entre a posição `(linha, coluna)` da matriz e `(índice em efd, índice em nfe)`.
 ///
 /// Quando a NF-e é a lista menor, as linhas da matriz são NF-e e as colunas EFD —
-/// por isso a troca de eixos.
+/// por isso a troca de eixos. Função pura O(1).
+#[inline]
 fn posicao<T>(efd: &[T], nfe: &[T], a: usize, b: usize) -> (usize, usize) {
     if efd.len() > nfe.len() {
         (b, a)
@@ -268,6 +282,8 @@ fn posicao<T>(efd: &[T], nfe: &[T], a: usize, b: usize) -> (usize, usize) {
 }
 
 /// Monta a matriz de pesos em centavos inteiros com a lista menor nas linhas.
+///
+/// Aloca exatamente `linhas * colunas` pesos; sem realocação intermediária.
 fn montar_matriz_de_pesos(
     efd_c: &[i128],
     nfe_c: &[i128],

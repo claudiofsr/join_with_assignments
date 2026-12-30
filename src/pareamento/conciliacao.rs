@@ -7,6 +7,8 @@
 //!
 //! Não se procuram subconjuntos de itens: combinações parciais podem somar o mesmo valor
 //! por coincidência, e isso não sustentaria uma glosa.
+//!
+//! Complexidade: O(n log n) pelo BTreeMap de NCM + O(k log k) por grupo ao ordenar centavos.
 
 use std::collections::BTreeMap;
 
@@ -46,30 +48,32 @@ pub(super) fn grupos_conciliados(
         }
     }
 
-    por_ncm
-        .into_iter()
-        .filter(|(_, (efd, nfe))| {
-            // Listas de centavos ordenados; comparação e soma em i64.
-            let (a, b) = (centavos(valores_efd, efd), centavos(valores_nfe, nfe));
-            !a.is_empty()
-                && !b.is_empty()
-                && a != b // se idênticas, o Munkres já resolve 1-a-1
-                && a.iter().sum::<i64>() == b.iter().sum::<i64>()
-        })
-        .map(|(ncm, (efd, nfe))| Grupo {
-            ncm: ncm.to_string(),
-            efd,
-            nfe,
-        })
-        .collect()
+    // Reserva pelo número de NCM distintos (teto; muitos não passarão no filtro).
+    let mut grupos = Vec::with_capacity(por_ncm.len());
+    for (ncm, (efd, nfe)) in por_ncm {
+        // Listas de centavos ordenados; comparação e soma em i64.
+        let (a, b) = (centavos(valores_efd, &efd), centavos(valores_nfe, &nfe));
+        if !a.is_empty()
+            && !b.is_empty()
+            && a != b // se idênticas, o Munkres já resolve 1-a-1
+            && a.iter().sum::<i64>() == b.iter().sum::<i64>()
+        {
+            grupos.push(Grupo {
+                ncm: ncm.to_string(),
+                efd,
+                nfe,
+            });
+        }
+    }
+    grupos
 }
 
 /// Valores dos itens indicados, em centavos e ordenados.
+///
+/// Aloca exatamente `indices.len()` elementos; `sort_unstable` em centavos i64.
 fn centavos(valores: &[f64], indices: &[usize]) -> Vec<i64> {
-    let mut lista: Vec<i64> = indices
-        .iter()
-        .map(|&i| (valores[i] * 100.0).round() as i64)
-        .collect();
+    let mut lista: Vec<i64> = Vec::with_capacity(indices.len());
+    lista.extend(indices.iter().map(|&i| (valores[i] * 100.0).round() as i64));
     lista.sort_unstable();
     lista
 }

@@ -21,6 +21,8 @@ use crate::{
 /// 6. Reinjeta os pares nas linhas originais e anexa nota de verificação.
 ///
 /// Um `DataFrame` é formado por colunas de mesmo comprimento.
+///
+/// Colunas auxiliares `GRUPO_*` são preservadas até `glosar_bc` (Situação 03).
 pub fn get_dataframe_after_assignments(args: &Arguments) -> JoinResult<DataFrame> {
     let count_lines_left = coluna(Left, "count_lines");
     let count_lines_right = coluna(Right, "count_lines");
@@ -68,6 +70,8 @@ pub fn get_dataframe_after_assignments(args: &Arguments) -> JoinResult<DataFrame
 /// Formatar colunas a fim de realizar comparações e somas de valores.
 ///
 /// Aplicável aos dois lados: `Left` (EFD) e `Right` (Documentos Fiscais).
+/// O `collect` materializa o plano lazy uma vez; o retorno re-embrulha em LazyFrame
+/// para os groupbys subsequentes.
 fn formatar_lazyframe(lazyframe: LazyFrame, side: Side) -> JoinResult<LazyFrame> {
     let count_lines = coluna(side, "count_lines");
     let chave = coluna(side, "chave");
@@ -217,7 +221,7 @@ fn groupby_fazyframe_b(lazyframe: LazyFrame) -> PolarsResult<LazyFrame> {
 
 /// Une, pela chave, os documentos da EFD (esquerda) e os Documentos Fiscais (direita).
 ///
-/// Somente as chaves presentes nos dois lados são mantidas.
+/// Somente as chaves presentes nos dois lados são mantidas (Inner join).
 fn join_lazyframes(lazyframe_a: LazyFrame, lazyframe_b: LazyFrame) -> PolarsResult<DataFrame> {
     let chave_efd: &str = coluna(Left, "chave");
     let chave_nfe: &str = coluna(Right, "chave");
